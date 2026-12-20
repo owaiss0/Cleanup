@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-type="software" data-radius="sharp" data-buttons="arrow" data-ground="sand" data-motion>
+<html lang="en" data-type="software" data-radius="sharp" data-buttons="arrow" data-ground="sand">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -66,7 +66,7 @@
                 </div>
               </aside>
               <div class="window-main">
-                <div class="window-heading"><span class="job-icon job-icon--folder" aria-hidden="true">−</span><div><h2>Cleanup Preview</h2><p>Review the folders before moving them to Trash.</p></div></div>
+                <div class="window-heading"><span class="job-icon job-icon--folder" aria-hidden="true">−</span><div><p class="window-title">Cleanup Preview</p><p>Review the folders before moving them to Trash.</p></div></div>
                 <fieldset class="preview-list">
                   <legend class="visually-hidden">Choose folders in this preview</legend>
                   <label class="preview-row">
@@ -97,22 +97,22 @@
         <div class="feature-grid grid">
           <article class="feature">
             <span class="feature-icon" aria-hidden="true">⌑</span>
-            <h3>Choose what gets cleaned</h3>
-            <p>Scan selected project folders for <code>node_modules</code> beside a <code>package.json</code>. Add exact <code>out</code> paths, exclude folders, and set a minimum folder age.</p>
+            <h3>Project folders and exclusions</h3>
+            <p>Scan selected project folders for <code>node_modules</code> beside a <code>package.json</code>. Add exact <code>out</code> paths, exclude folders, and set a minimum folder age. The default is seven days.</p>
           </article>
           <article class="feature">
             <span class="feature-icon" aria-hidden="true">✓</span>
-            <h3>Review before moving to Trash</h3>
+            <h3>Preview and Trash</h3>
             <p>Check the paths and estimated sizes, then choose what goes to Trash. Cleanup skips symlinked paths and folders containing Git-tracked files.</p>
           </article>
           <article class="feature">
             <span class="feature-icon feature-icon--mono" aria-hidden="true">&gt;_</span>
-            <h3>Run your shell scripts</h3>
+            <h3>Shell scripts and working folders</h3>
             <p>Paste or import a script, choose Zsh, Bash, or <code>sh</code>, and set its working directory. Use Run Now to start it manually.</p>
           </article>
           <article class="feature">
             <span class="feature-icon" aria-hidden="true">◷</span>
-            <h3>Schedule jobs and check results</h3>
+            <h3>Schedules and run history</h3>
             <p>Set daily or weekly runs, pause a schedule, and see its next run. macOS <code>launchd</code> runs jobs while you’re logged in, even with Cleanup closed.</p>
             <p>History keeps the last 50 runs per job with output, duration, and exit status.</p>
           </article>
@@ -120,14 +120,14 @@
       </div>
     </section>
 
-    <section class="section build" id="build" data-moment="iris-opens" aria-labelledby="build-heading">
+    <section class="section build" id="build" aria-labelledby="build-heading">
       <div class="wrap build__layout grid">
         <div>
-          <h2 id="build-heading">Build Cleanup<br>from source</h2>
+          <h2 id="build-heading">Build Cleanup <br>from source</h2>
           <p>On macOS 14 or later, use the Swift toolchain and macOS SDK to build and open the app.</p>
-          <a class="text-link" href="https://github.com/owaiss0/Cleanup/blob/main/README.md">Read the build guide <span aria-hidden="true">↗</span></a>
+          <a class="button button--secondary" href="https://github.com/owaiss0/Cleanup/blob/main/README.md">Read the build guide <span aria-hidden="true">↗</span></a>
         </div>
-        <div class="terminal">
+        <div class="terminal" aria-label="Build commands">
           <div class="terminal__bar"><span>Terminal</span><button class="copy-button" type="button" hidden>Copy commands</button></div>
           <pre><code id="build-commands">git clone https://github.com/owaiss0/Cleanup.git
 cd Cleanup

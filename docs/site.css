@@ -13,7 +13,7 @@
   --edge: clamp(18px, 5vw, 80px);
   --nav-height: 68px;
   --gutter: clamp(24px, 6vw, 80px);
-  --content: 1184px;
+  --content: 1220px;
   color-scheme: dark;
   font: 16px/1.5 var(--font-text);
   scroll-padding-top: var(--nav-height);
@@ -27,7 +27,8 @@ a { color: inherit; text-decoration: none; }
 button { font: inherit; }
 img { display: block; max-width: 100%; }
 code { font: 0.91em var(--font-mono); }
-:focus-visible { outline: 2px solid #72a257; outline-offset: 4px; }
+:focus-visible { outline: 2px solid var(--p-accent); outline-offset: 4px; }
+.app-frame :focus-visible, .features :focus-visible { outline-color: #27613e; }
 .wrap { width: min(var(--content), calc(100% - 2 * var(--edge))); margin-inline: auto; }
 .visually-hidden, .skip-link:not(:focus) {
   position: absolute; width: 1px; height: 1px; overflow: hidden;
@@ -75,7 +76,10 @@ h1 { font-size: clamp(3.15rem, 6.25vw, 5.7rem); line-height: 0.99; letter-spacin
   transition: background 150ms ease, transform 150ms ease;
 }
 .button--primary { color: var(--p-action-ink); background: var(--p-action); }
-.button:hover { background: #d6f7b7; transform: translateY(-2px); }
+.button--secondary { color: #d4efbe; border-color: #759078; }
+.button:hover { transform: translateY(-2px); }
+.button--primary:hover { background: #d6f7b7; }
+.button--secondary:hover { background: #28462a; }
 .button:active { transform: translateY(1px); }
 .button span { font-size: 1.13rem; }
 
@@ -116,8 +120,8 @@ h1 { font-size: clamp(3.15rem, 6.25vw, 5.7rem); line-height: 0.99; letter-spacin
 .job-icon--script { color: #365471; background: #dbe6ed; font-family: var(--font-mono); }
 .window-main { padding: 16px clamp(9px, 2vw, 22px) 9px; }
 .window-heading { display: flex; align-items: center; gap: 9px; margin-bottom: 11px; }
-.window-heading h2 { font: 650 1.18rem/1.2 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; letter-spacing: -0.025em; }
 .window-heading p { color: #536457; font-size: 11px; }
+.window-heading .window-title { color: #1e2b23; font: 650 1.18rem/1.2 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; letter-spacing: -0.025em; }
 .preview-list { min-inline-size: 0; padding: 0; border: 1px solid #dbe3d8; border-radius: 6px; background: #fcfdfb; }
 .preview-row {
   display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px;
@@ -151,20 +155,10 @@ h1 { font-size: clamp(3.15rem, 6.25vw, 5.7rem); line-height: 0.99; letter-spacin
   position: absolute; inset: 0; z-index: -1; content: "";
   background: radial-gradient(ellipse at 70% 50%, #203a22, #172b19 70%);
 }
-@supports (animation-timeline: view()) {
-  @media (prefers-reduced-motion: no-preference) {
-    .build::before {
-      animation: iris linear both;
-      animation-timeline: view();
-      animation-range: entry 10% entry 85%;
-    }
-    @keyframes iris { from { clip-path: circle(0 at 70% 50%); } to { clip-path: circle(100% at 70% 50%); } }
-  }
-}
-.build__layout { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; gap: var(--gutter); }
+.build__layout { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: var(--gutter); }
 .build p { max-width: 34ch; margin-top: 21px; color: #cbd8c7; font-size: 1.07rem; }
 .text-link { color: #d4efbe; }
-.build .text-link { margin-top: 9px; }
+.build .button { margin-top: 20px; }
 .terminal { border: 1px solid #547355; border-radius: 8px; overflow: hidden; background: #0a180d; }
 .terminal__bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 56px; padding-inline: 15px; background: #1b321d; border-bottom: 1px solid #38553b; color: #d9e6d5; font-size: 0.89rem; }
 .copy-button { min-height: 44px; max-width: 100%; padding: 0 7px; border: 0; background: transparent; color: #d1edbf; cursor: pointer; }
