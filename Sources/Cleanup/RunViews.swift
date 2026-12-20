@@ -91,6 +91,8 @@ struct PreviewView: View {
 struct HistoryView: View {
     let records: [RunRecord]
     @Binding var selection: UUID?
+    let onReview: (ScheduledPreview) -> Void
+    let onRestore: (UUID, UUID) -> Void
 
     var body: some View {
         if records.isEmpty {
@@ -101,7 +103,7 @@ struct HistoryView: View {
             HSplitView {
                 List(records, selection: $selection) { record in
                     VStack(alignment: .leading, spacing: 5) {
-                        Label(record.summary, systemImage: record.exitCode == 0 ? "checkmark.circle" : "exclamationmark.circle")
+                        Label(record.summary, systemImage: statusIcon(record))
                             .font(.callout.weight(.semibold))
                         Text(record.started.formatted(date: .abbreviated, time: .shortened))
                             .font(.caption).foregroundStyle(.secondary)
@@ -112,30 +114,103 @@ struct HistoryView: View {
                 .listStyle(.inset)
                 .frame(minWidth: 190, idealWidth: 230, maxWidth: 270)
                 if let run = records.first(where: { $0.id == selection }) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text(run.summary).font(.title3.weight(.semibold))
-                        HStack(spacing: 12) {
-                            Text(run.trigger.title)
-                            if let finish = run.finished {
-                                Text(finish.timeIntervalSince(run.started).formatted(.number.precision(.fractionLength(2))) + " s")
-                            }
-                            if let code = run.exitCode { Text("Exit \(code)") }
-                        }
-                        .font(.callout).foregroundStyle(.secondary)
-                        ScrollView([.horizontal, .vertical]) {
-                            Text(run.output.isEmpty ? "No output" : run.output)
-                                .font(.system(.callout, design: .monospaced))
-                                .foregroundStyle(run.output.isEmpty ? .secondary : .primary)
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .topLeading)
-                                .padding(12)
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        .background(Palette.surface, in: RoundedRectangle(cornerRadius: 8))
-                    }
-                    .padding(20)
-                    .frame(minWidth: 300, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    runDetails(run)
                 }
+            }
+        }
+    }
+
+    private func statusIcon(_ run: RunRecord) -> String {
+        guard let code = run.exitCode else { return "clock" }
+        if code != 0 { return "exclamationmark.circle" }
+        return run.preview == nil ? "checkmark.circle" : "eye"
+    }
+
+    private func runDetails(_ run: RunRecord) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(run.summary).font(.title3.weight(.semibold))
+                    HStack(spacing: 12) {
+                        Text(run.trigger.title)
+                        if let finish = run.finished {
+                            Text(finish.timeIntervalSince(run.started).formatted(.number.precision(.fractionLength(2))) + " s")
+                        }
+                        if let code = run.exitCode { Text("Exit \(code)") }
+                    }
+                    .font(.callout).foregroundStyle(.secondary)
+                }
+                if let preview = run.preview { previewDetails(preview) }
+                if let folders = run.trashedFolders, !folders.isEmpty { restoreDetails(folders, runID: run.id) }
+                if run.preview == nil || !run.output.isEmpty {
+                    outputDetails(run.output, title: run.preview == nil ? "Output" : "Scan Notes")
+                }
+            }
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(minWidth: 300, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func previewDetails(_ preview: ScheduledPreview) -> some View {
+        Card(title: "Scheduled Preview", icon: "eye") {
+            let result = preview.result
+            if result.candidates.isEmpty {
+                Text("No matching folders").font(.callout).foregroundStyle(.secondary)
+            } else {
+                Text("\(result.candidates.count) folders · \(result.estimatedBytes.formatted(.byteCount(style: .file))) estimated")
+                    .font(.callout).foregroundStyle(.secondary)
+                Button("Review & Clean…") { onReview(preview) }
+                    .buttonStyle(.borderedProminent)
+                LazyVStack(alignment: .leading, spacing: 9) {
+                    ForEach(result.candidates) { candidate in
+                        HStack(alignment: .firstTextBaseline) {
+                            folderPath(candidate.path)
+                            Spacer(minLength: 8)
+                            Text(candidate.size.formatted(.byteCount(style: .file)))
+                                .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func restoreDetails(_ folders: [TrashedFolder], runID: UUID) -> some View {
+        Card(title: "Folders Moved to Trash", icon: "trash") {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                ForEach(folders) { folder in
+                    HStack {
+                        folderPath(folder.originalPath)
+                        Spacer(minLength: 8)
+                        if let restored = folder.restoredAt {
+                            Label("Restored", systemImage: "checkmark.circle")
+                                .font(.caption).foregroundStyle(.secondary)
+                                .help(restored.formatted())
+                        } else {
+                            Button("Restore") { onRestore(runID, folder.id) }
+                                .accessibilityLabel("Restore \(URL(fileURLWithPath: folder.originalPath).lastPathComponent)")
+                                .help("Restore to the original folder")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func folderPath(_ path: String) -> some View {
+        Text(path).font(.callout).lineLimit(1).truncationMode(.middle)
+            .help(path).textSelection(.enabled)
+    }
+
+    private func outputDetails(_ output: String, title: String) -> some View {
+        Card(title: title, icon: "text.alignleft") {
+            ScrollView(.horizontal) {
+                Text(output.isEmpty ? "No output" : output)
+                    .font(.system(.callout, design: .monospaced))
+                    .foregroundStyle(output.isEmpty ? .secondary : .primary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
             }
         }
     }

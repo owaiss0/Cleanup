@@ -34,18 +34,20 @@ extension CleanupOptions {
     }
 }
 
-public struct Candidate: Identifiable, Sendable {
+public struct Candidate: Identifiable, Codable, Sendable {
     public var id: String { path }
     public let path: String
     public let size: Int64
     public let modified: Date
-    fileprivate let device: dev_t
-    fileprivate let inode: ino_t
+    fileprivate let identity: FolderIdentity
 }
 
-public struct ScanResult: Sendable {
+public struct ScanResult: Codable, Sendable {
     public var candidates: [Candidate] = []
     public var notes: [String] = []
+    public var isIncomplete = false
+
+    public var estimatedBytes: Int64 { candidates.reduce(0) { $0 + $1.size } }
 }
 
 public struct Scanner: Sendable {
@@ -62,6 +64,7 @@ public struct Scanner: Sendable {
         let roots = options.roots.filter { root in
             guard (try? directoryInfo(root)) != nil else {
                 result.notes.append("Project folder unavailable: \(root)")
+                result.isIncomplete = true
                 return false
             }
             return !options.exclusions.contains { isInside(root, $0) }
@@ -71,14 +74,17 @@ public struct Scanner: Sendable {
             guard visited.insert(path).inserted, !isExcluded(path, options: options) else { return }
             do {
                 let info = try directoryInfo(path)
-                let modified = Date(timeIntervalSince1970: Double(info.st_mtimespec.tv_sec))
+                let modified = modificationDate(info)
                 guard options.minimumAgeDays == 0 || modified <= cutoff else { return }
                 try verifyTarget(path, options: options)
                 let candidate = Candidate(path: path, size: measureSize ? folderSize(path) : 0,
-                                          modified: modified, device: info.st_dev, inode: info.st_ino)
+                                          modified: modified, identity: FolderIdentity(info))
                 result.candidates.append(candidate)
+            } catch CleanupError.message(let message) {
+                result.notes.append("Skipped \(path): \(message)")
             } catch {
                 result.notes.append("Skipped \(path): \(error.localizedDescription)")
+                result.isIncomplete = true
             }
         }
 
@@ -89,9 +95,14 @@ public struct Scanner: Sendable {
                     options: [.skipsHiddenFiles, .skipsPackageDescendants],
                     errorHandler: { url, error in
                         result.notes.append("Couldn’t read \(url.path): \(error.localizedDescription)")
+                        result.isIncomplete = true
                         return true
                     }
-                ) else { continue }
+                ) else {
+                    result.notes.append("Couldn’t scan \(root).")
+                    result.isIncomplete = true
+                    continue
+                }
                 for case let url as URL in entries {
                     guard let values = try? url.resourceValues(forKeys: directoryKeys),
                           values.isDirectory == true, values.isSymbolicLink != true else { continue }
@@ -122,19 +133,33 @@ public struct Scanner: Sendable {
     }
 
     @discardableResult
-    func moveToTrash(_ candidate: Candidate, options: CleanupOptions) throws -> URL? {
+    func moveToTrash(_ candidate: Candidate, options: CleanupOptions) throws -> TrashedFolder? {
         let info = try directoryInfo(candidate.path)
-        guard info.st_dev == candidate.device, info.st_ino == candidate.inode else {
+        guard FolderIdentity(info) == candidate.identity else {
             throw CleanupError.message("The folder changed since the scan. Preview the job again.")
         }
+        let modified = modificationDate(info)
+        guard modified == candidate.modified else {
+            throw CleanupError.message("The folder was modified after the scan. Preview the job again.")
+        }
         let cutoff = Date.now.addingTimeInterval(-Double(options.minimumAgeDays) * 86_400)
-        guard options.minimumAgeDays == 0 || Date(timeIntervalSince1970: Double(info.st_mtimespec.tv_sec)) <= cutoff else {
+        guard options.minimumAgeDays == 0 || modified <= cutoff else {
             throw CleanupError.message("The folder was modified after the scan.")
         }
         try verifyTarget(candidate.path, options: options)
+        let source = URL(fileURLWithPath: candidate.path)
+        let parent = source.deletingLastPathComponent()
+        let parentIdentity = try FolderIdentity(directoryInfo(parent.path))
         var destination: NSURL?
-        try fileManager.trashItem(at: URL(fileURLWithPath: candidate.path), resultingItemURL: &destination)
-        return destination as URL?
+        try fileManager.trashItem(at: source, resultingItemURL: &destination)
+        guard let destination = destination as URL? else { return nil }
+        return TrashedFolder(originalPath: source.path, trashPath: destination.path, identity: candidate.identity,
+                             originalParent: parentIdentity)
+    }
+
+    private func modificationDate(_ information: stat) -> Date {
+        let stamp = information.st_mtimespec
+        return Date(timeIntervalSince1970: Double(stamp.tv_sec) + Double(stamp.tv_nsec) / 1_000_000_000)
     }
 
     private func verifyTarget(_ path: String, options: CleanupOptions) throws {
@@ -186,7 +211,7 @@ public struct Scanner: Sendable {
         let result = try Command.run("/usr/bin/git", ["--literal-pathspecs", "-C", parent.path,
                                                       "ls-files", "--cached", "-z", "--", url.lastPathComponent],
                                      environment: environment, limit: 1024)
-        guard result.status == 0 else { throw CleanupError.message("Couldn’t verify the Git index.") }
+        guard result.status == 0 else { throw CleanupError.scanFailure("Couldn’t verify the Git index.") }
         guard result.output.isEmpty else { throw CleanupError.message("This folder contains files tracked by Git.") }
     }
 

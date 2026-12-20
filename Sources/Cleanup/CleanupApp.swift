@@ -1,21 +1,50 @@
 import AppKit
 import CleanupCore
 import SwiftUI
+import UserNotifications
 
 // Keep using the State property wrapper with standalone Command Line Tools.
 typealias ViewState<Value> = State<Value>
 
 @main
 struct CleanupApp: App {
+    @NSApplicationDelegateAdaptor(CleanupAppDelegate.self) private var appDelegate
+
     var body: some Scene {
         Window("Cleanup", id: "main") {
-            WorkspaceView()
+            WorkspaceView(appDelegate: appDelegate)
                 .frame(minWidth: 820, minHeight: 600)
                 .tint(Palette.accent)
         }
         .defaultSize(width: 1030, height: 740)
         .commands {
             CommandGroup(replacing: .newItem) {}
+        }
+    }
+}
+
+@MainActor
+final class CleanupAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate, ObservableObject {
+    @Published var notificationDestination: RunLocation?
+    var showMainWindow: (() -> Void)?
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        if FailureNotification.hasAppBundle { UNUserNotificationCenter.current().delegate = self }
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                           willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .list]
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                           didReceive response: UNNotificationResponse) async {
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+              let destination = RunLocation(notificationInfo: response.notification.request.content.userInfo) else { return }
+        await MainActor.run {
+            notificationDestination = destination
+            showMainWindow?()
+            NSApp.activate()
         }
     }
 }

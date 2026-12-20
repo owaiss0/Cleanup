@@ -18,16 +18,20 @@ public struct JobRunner: Sendable {
                 try job.validate()
                 switch job.kind {
                 case .cleanup:
-                    guard trigger == .scheduled || preview != nil else {
+                    if trigger == .scheduled && job.scheduledCleanupMode == .preview {
+                        try scan(job.cleanup, run: &run)
+                    } else if trigger == .scheduled || preview != nil {
+                        try clean(job.cleanup, preview: preview, run: &run, jobID: id)
+                    } else {
                         throw CleanupError.message("Preview the cleanup before moving folders to Trash.")
                     }
-                    try clean(job.cleanup, preview: preview, run: &run)
                 case .script:
                     try execute(job, run: &run)
                 }
             } catch {
                 run.summary = "Job failed"
-                run.output = error.localizedDescription
+                let detail = error.localizedDescription
+                run.output = run.output.isEmpty ? detail : run.output + "\n" + detail
                 run.exitCode = 1
             }
             run.finished = .now
@@ -36,26 +40,59 @@ public struct JobRunner: Sendable {
         }
     }
 
-    private func clean(_ options: CleanupOptions, preview: ScanResult?, run: inout RunRecord) throws {
+    public func restore(jobID: UUID, runID: UUID, folderID: UUID) throws -> RunRecord {
+        try store.withJobLock(jobID) {
+            var run = try store.loadRun(runID, jobID: jobID)
+            guard var folders = run.trashedFolders, let index = folders.firstIndex(where: { $0.id == folderID }) else {
+                throw CleanupError.message("This run has no restore information for that folder.")
+            }
+            if folders[index].restoredAt != nil { return run }
+            try TrashRestore.restore(folders[index])
+            folders[index].restoredAt = .now
+            run.trashedFolders = folders
+            try store.record(run, jobID: jobID)
+            return run
+        }
+    }
+
+    private func scan(_ options: CleanupOptions, run: inout RunRecord) throws {
+        let result = try Scanner().scan(options)
+        run.preview = ScheduledPreview(options: options, result: result)
+        let count = result.candidates.count
+        run.summary = result.isIncomplete ? "Preview incomplete · \(count) found" : "Preview · \(count) found"
+        run.exitCode = result.isIncomplete ? 1 : 0
+        run.output = result.notes.joined(separator: "\n")
+    }
+
+    private func clean(_ options: CleanupOptions, preview: ScanResult?, run: inout RunRecord, jobID: UUID) throws {
         let scanner = Scanner()
         let result = try preview ?? scanner.scan(options, measureSize: false)
         var lines = result.notes
         var moved = 0
         var missed = 0
         for candidate in result.candidates {
+            let trashed: TrashedFolder?
             do {
-                let destination = try scanner.moveToTrash(candidate, options: options)
-                moved += 1
-                lines.append("Moved to Trash: \(candidate.path)")
-                if let destination { lines.append("Trash location: \(destination.path)") }
+                trashed = try scanner.moveToTrash(candidate, options: options)
             } catch {
                 missed += 1
                 lines.append("Skipped \(candidate.path): \(error.localizedDescription)")
+                continue
+            }
+            moved += 1
+            lines.append("Moved to Trash: \(candidate.path)")
+            if let trashed {
+                if run.trashedFolders == nil { run.trashedFolders = [] }
+                run.trashedFolders?.append(trashed)
+                lines.append("Trash location: \(trashed.trashPath)")
+                run.summary = "Moved \(moved) to Trash"
+                run.output = lines.joined(separator: "\n")
+                try store.writeRun(run, jobID: jobID)
             }
         }
         if missed > 0 || !result.notes.isEmpty {
             run.summary = "Moved \(moved) to Trash · \(missed + result.notes.count) notes"
-            run.exitCode = 1
+            run.exitCode = missed > 0 || result.isIncomplete ? 1 : 0
         } else {
             run.summary = moved == 0 ? "No matching folders" : "Moved \(moved) to Trash"
             run.exitCode = 0

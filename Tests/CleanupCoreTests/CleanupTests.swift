@@ -1,4 +1,5 @@
 @testable import CleanupCore
+import Darwin
 import Foundation
 import Testing
 
@@ -118,6 +119,88 @@ private struct Fixtures {
     #expect(schedule.nextDate(after: now, calendar: calendar) == expected)
 }
 
+@Test func legacyJobsAndHistoryPreserveTheirBehavior() throws {
+    var job = Job(kind: .cleanup)
+    job.schedule.frequency = .weekly
+    job.schedule.enabled = true
+    job.scheduledCleanupMode = .moveToTrash
+    let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(job))
+    var payload = try #require(object as? [String: Any])
+    payload.removeValue(forKey: "scheduledCleanupMode")
+    payload.removeValue(forKey: "notifyOnFailures")
+    let data = try JSONSerialization.data(withJSONObject: payload)
+    let decoded = try JSONDecoder().decode(Job.self, from: data)
+    #expect(decoded.scheduledCleanupMode == .moveToTrash)
+    #expect(!decoded.notifyOnFailures)
+    #expect(Job(kind: .cleanup).scheduledCleanupMode == .preview)
+
+    let legacyRun = """
+    {"id":"\(UUID())","started":0,"finished":1,"trigger":"manual","exitCode":0,"summary":"Moved 1 to Trash","output":"Moved to Trash"}
+    """
+    let record = try JSONDecoder().decode(RunRecord.self, from: Data(legacyRun.utf8))
+    #expect(record.preview == nil)
+    #expect(record.trashedFolders == nil)
+}
+
+@Test func previewSchedulesReadAsDisabledToLegacyRunners() throws {
+    struct LegacySettings: Decodable { let schedule: Schedule }
+    var job = Job(kind: .cleanup)
+    job.schedule.frequency = .daily
+    job.schedule.enabled = true
+    let data = try JSONEncoder().encode(job)
+    #expect(try JSONDecoder().decode(Job.self, from: data) == job)
+    #expect(try !JSONDecoder().decode(LegacySettings.self, from: data).schedule.enabled)
+}
+
+@Test func failureNotificationsRequireOptInAndKeepOutputPrivate() throws {
+    var job = Job(kind: .script)
+    var record = RunRecord(trigger: .scheduled)
+    record.summary = "Script exited with code 7"
+    record.output = "private script output"
+    record.exitCode = 7
+    #expect(FailureNotification(job: job, run: record) == nil)
+    job.notifyOnFailures = true
+    let notification = try #require(FailureNotification(job: job, run: record))
+    #expect(notification.body == record.summary)
+    let location = RunLocation(notificationInfo: ["jobID": notification.jobID.uuidString, "runID": notification.runID.uuidString])
+    #expect(location?.jobID == job.id)
+    #expect(location?.runID == record.id)
+    record.exitCode = 0
+    #expect(FailureNotification(job: job, run: record) == nil)
+}
+
+@Test func restoreRefusesReplacedFoldersAndDoesNotOverwrite() throws {
+    let fixtures = try Fixtures()
+    defer { fixtures.remove() }
+    let original = try fixtures.project("repo")
+    let parent = original.deletingLastPathComponent()
+    let trash = try fixtures.makeFolder("Trash").appending(path: "node_modules")
+    let displaced = trash.deletingLastPathComponent().appending(path: "displaced")
+    var fileInfo = stat()
+    var parentInfo = stat()
+    try #require(lstat(original.path, &fileInfo) == 0)
+    try #require(lstat(parent.path, &parentInfo) == 0)
+    let entry = TrashedFolder(originalPath: original.path, trashPath: trash.path, identity: FolderIdentity(fileInfo),
+                              originalParent: FolderIdentity(parentInfo))
+
+    let files = FileManager.default
+    try files.moveItem(at: original, to: trash)
+    _ = try fixtures.makeFolder("repo/node_modules")
+    #expect(throws: CleanupError.self) { try TrashRestore.restore(entry) }
+    #expect(files.fileExists(atPath: trash.path))
+    try files.removeItem(at: original)
+    try files.moveItem(at: trash, to: displaced)
+    _ = try fixtures.makeFolder("Trash/node_modules")
+    #expect(throws: CleanupError.self) { try TrashRestore.restore(entry) }
+    #expect(!files.fileExists(atPath: original.path))
+    try files.removeItem(at: trash)
+    try files.moveItem(at: displaced, to: trash)
+    try TrashRestore.restore(entry)
+    try TrashRestore.restore(entry)
+    #expect(files.fileExists(atPath: original.path))
+    #expect(!files.fileExists(atPath: trash.path))
+}
+
 @Test(.enabled(if: ProcessInfo.processInfo.environment["CLEANUP_TEST_RUNNER"] != nil))
 func launchdFiresCalendarJobAndPausesIt() async throws {
     let fixtures = try Fixtures()
@@ -137,16 +220,18 @@ func launchdFiresCalendarJobAndPausesIt() async throws {
     defer { try? fixtures.store.delete(job.id) }
     #expect(fixtures.store.scheduleIsRegistered(job.id))
 
-    let modules = try fixtures.project("calendar-cleanup")
+    let previewModules = try fixtures.project("calendar-preview")
     let marker = UUID().uuidString
-    try Data().write(to: modules.appending(path: marker))
-    var cleanup = Job(kind: .cleanup)
-    cleanup.cleanup.roots = [modules.deletingLastPathComponent().path]
-    cleanup.cleanup.minimumAgeDays = 0
-    cleanup.schedule = job.schedule
-    try fixtures.store.save(cleanup, runner: runner)
-    defer { try? fixtures.store.delete(cleanup.id) }
-    while try (fixtures.store.history(job.id).isEmpty || fixtures.store.history(cleanup.id).isEmpty),
+    try Data(repeating: 1, count: 4096).write(to: previewModules.appending(path: marker))
+    var previewJob = Job(kind: .cleanup)
+    previewJob.cleanup.roots = [previewModules.deletingLastPathComponent().path]
+    previewJob.cleanup.minimumAgeDays = 0
+    previewJob.schedule = job.schedule
+    try fixtures.store.save(previewJob, runner: runner)
+    defer { try? fixtures.store.delete(previewJob.id) }
+
+    let ids = [job.id, previewJob.id]
+    while try ids.contains(where: { try fixtures.store.history($0).first?.finished == nil }),
           Date.now < target.addingTimeInterval(10) {
         try await Task.sleep(for: .seconds(1))
     }
@@ -155,17 +240,29 @@ func launchdFiresCalendarJobAndPausesIt() async throws {
     #expect(record.trigger == .scheduled)
     #expect(record.exitCode == 0)
     #expect(record.output == "calendar fired\n")
-    let cleanupHistory = try fixtures.store.history(cleanup.id)
-    let cleanupRun = try #require(cleanupHistory.first)
-    let destinationPrefix = "Trash location: "
-    if let line = cleanupRun.output.split(separator: "\n").first(where: { $0.hasPrefix(destinationPrefix) }) {
-        let folder = URL(fileURLWithPath: String(line.dropFirst(destinationPrefix.count)))
-        if FileManager.default.fileExists(atPath: folder.appending(path: marker).path) {
-            try? FileManager.default.removeItem(at: folder)
+    let previews = try fixtures.store.history(previewJob.id)
+    let previewRun = try #require(previews.first)
+    #expect(previewRun.exitCode == 0)
+    #expect(previewRun.preview?.result.candidates.map(\.path) == [previewModules.path])
+    #expect((previewRun.preview?.result.estimatedBytes ?? 0) > 0)
+    #expect(FileManager.default.fileExists(atPath: previewModules.appending(path: marker).path))
+    let preview = try #require(previewRun.preview)
+    #expect(preview.options == previewJob.cleanup)
+    let approved = try JobRunner(store: fixtures.store).run(previewJob.id, trigger: .manual, preview: preview.result)
+    let approvedRun = try #require(approved)
+    let approvedFolder = try #require(approvedRun.trashedFolders?.first, Comment(rawValue: approvedRun.output))
+    defer {
+        let trashFolder = URL(fileURLWithPath: approvedFolder.trashPath)
+        if FileManager.default.fileExists(atPath: trashFolder.appending(path: marker).path) {
+            try? FileManager.default.removeItem(at: trashFolder)
         }
     }
-    #expect(cleanupRun.exitCode == 0, Comment(rawValue: cleanupRun.output))
-    #expect(!FileManager.default.fileExists(atPath: modules.path))
+    #expect(!FileManager.default.fileExists(atPath: previewModules.path))
+    let restored = try JobRunner(store: fixtures.store).restore(jobID: previewJob.id, runID: approvedRun.id,
+                                                                  folderID: approvedFolder.id)
+    #expect(restored.trashedFolders?.first?.restoredAt != nil)
+    #expect(try fixtures.store.loadRun(approvedRun.id, jobID: previewJob.id).trashedFolders?.first?.restoredAt != nil)
+    #expect(FileManager.default.fileExists(atPath: previewModules.appending(path: marker).path))
     job.schedule.enabled = false
     try fixtures.store.save(job, runner: runner)
     #expect(!fixtures.store.scheduleIsRegistered(job.id))

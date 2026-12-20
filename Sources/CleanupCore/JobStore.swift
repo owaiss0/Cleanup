@@ -49,10 +49,22 @@ public struct JobStore: Sendable {
             .sorted { $0.started > $1.started }
     }
 
-    func record(_ run: RunRecord, jobID: UUID) throws {
+    func loadRun(_ id: UUID, jobID: UUID) throws -> RunRecord {
+        let url = historyDirectory(jobID).appending(path: "\(id).json")
+        let run = try JSONDecoder().decode(RunRecord.self, from: Data(contentsOf: url))
+        guard run.id == id else { throw CleanupError.message("This run’s identifier doesn’t match its file.") }
+        return run
+    }
+
+    func writeRun(_ run: RunRecord, jobID: UUID) throws {
         let folder = historyDirectory(jobID)
         try makeDirectory(folder)
         try JSONEncoder().encode(run).write(to: folder.appending(path: "\(run.id).json"), options: .atomic)
+    }
+
+    func record(_ run: RunRecord, jobID: UUID) throws {
+        try writeRun(run, jobID: jobID)
+        let folder = historyDirectory(jobID)
         let olderRuns = try history(jobID).dropFirst(50)
         for run in olderRuns {
             try? fileManager.removeItem(at: folder.appending(path: "\(run.id).json"))

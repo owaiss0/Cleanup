@@ -5,6 +5,8 @@ import SwiftUI
 struct JobEditor: View {
     @Binding var job: Job
     var needsReview: Bool
+    var notificationPermission: NotificationPermission
+    let onRequestNotifications: () -> Void
     @ViewState private var importError: String?
 
     var body: some View {
@@ -17,6 +19,7 @@ struct JobEditor: View {
             .padding(.horizontal, 2)
             if job.kind == .cleanup { folderSettings } else { scriptSettings }
             scheduleSettings
+            notificationSettings
         }
         .alert("Couldn’t import script", isPresented: Binding(get: { importError != nil }, set: { if !$0 { importError = nil } })) {
             Button("OK", role: .cancel) { importError = nil }
@@ -150,11 +153,45 @@ struct JobEditor: View {
                     DatePicker("Time", selection: time, displayedComponents: .hourAndMinute)
                         .fixedSize()
                 }
+                if job.kind == .cleanup {
+                    Picker("Scheduled action", selection: $job.scheduledCleanupMode) {
+                        ForEach(ScheduledCleanupMode.allCases) { mode in Text(mode.title).tag(mode) }
+                    }
+                    .fixedSize()
+                    if job.scheduledCleanupMode == .preview {
+                        Text("Each run saves matching paths and estimated sizes to History for review.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                }
                 if needsReview {
                     Label("Preview these folder rules before enabling the schedule.", systemImage: "eye")
                         .font(.callout).foregroundStyle(.secondary)
                 } else {
                     Text("Runs while you’re logged in, even when Cleanup is closed.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private var notificationSettings: some View {
+        Card(title: "Notifications", icon: "bell") {
+            Toggle("Notify me when this job fails", isOn: $job.notifyOnFailures)
+                .onChange(of: job.notifyOnFailures) { _, enabled in
+                    if enabled && notificationPermission == .notDetermined { onRequestNotifications() }
+                }
+            if job.notifyOnFailures {
+                switch notificationPermission {
+                case .allowed:
+                    Text("Open a failure notification to see the run in History.")
+                        .font(.callout).foregroundStyle(.secondary)
+                case .notDetermined:
+                    Button("Allow Notifications", action: onRequestNotifications)
+                case .denied:
+                    Text("Allow Cleanup notifications in System Settings → Notifications.")
+                        .font(.callout).foregroundStyle(.secondary)
+                case .unavailable:
+                    Text("Open the packaged Cleanup app to use notifications.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
             }

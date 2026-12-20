@@ -2,8 +2,13 @@ import CleanupCore
 import SwiftUI
 
 struct WorkspaceView: View {
+    @ObservedObject var appDelegate: CleanupAppDelegate
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.scenePhase) private var scenePhase
     @ViewState private var workspace = Workspace()
     @ViewState private var pendingSelection: Job?
+    @ViewState private var pendingRun: UUID?
+    @ViewState private var loaded = false
     @ViewState private var confirmingDiscard = false
     @ViewState private var confirmingDelete = false
 
@@ -16,7 +21,11 @@ struct WorkspaceView: View {
         }
         .background(Palette.backdrop)
         .task {
+            let action = openWindow
+            appDelegate.showMainWindow = { action(id: "main") }
             workspace.open()
+            loaded = true
+            openNotificationHistory()
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(5)) } catch { break }
                 if let job = workspace.savedJob, workspace.progress == nil {
@@ -24,13 +33,20 @@ struct WorkspaceView: View {
                 }
             }
         }
+        .onChange(of: appDelegate.notificationDestination) { _, _ in openNotificationHistory() }
+        .onChange(of: workspace.progress) { _, progress in
+            if progress == nil { openNotificationHistory() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { workspace.refreshNotificationPermission() }
+        }
         .alert("Cleanup", isPresented: Binding(get: { workspace.error != nil }, set: { if !$0 { workspace.error = nil } })) {
             Button("OK", role: .cancel) { workspace.error = nil }
         } message: {
             Text(workspace.error ?? "")
         }
         .confirmationDialog("Discard unsaved changes?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
-            Button("Discard Changes", role: .destructive) { workspace.select(pendingSelection) }
+            Button("Discard Changes", role: .destructive) { workspace.select(pendingSelection, runID: pendingRun) }
             Button("Keep Editing", role: .cancel) {}
         }
         .confirmationDialog("Remove this job and its run history?", isPresented: $confirmingDelete, titleVisibility: .visible) {
@@ -123,7 +139,9 @@ struct WorkspaceView: View {
                 if workspace.page == .job {
                     ScrollView {
                         if let binding = Binding($workspace.draft) {
-                            JobEditor(job: binding, needsReview: workspace.needsReview(job))
+                            JobEditor(job: binding, needsReview: workspace.needsReview(job),
+                                      notificationPermission: workspace.notificationPermission,
+                                      onRequestNotifications: workspace.requestNotificationPermission)
                                 .frame(maxWidth: 820)
                                 .padding(24)
                                 .frame(maxWidth: .infinity)
@@ -131,7 +149,10 @@ struct WorkspaceView: View {
                     }
                     .disabled(workspace.progress != nil)
                 } else {
-                    HistoryView(records: workspace.records, selection: $workspace.selectedRun)
+                    HistoryView(records: workspace.records, selection: $workspace.selectedRun, onReview: workspace.review) {
+                        workspace.restore(runID: $0, folderID: $1)
+                    }
+                    .disabled(workspace.progress != nil)
                 }
                 Divider()
                 actionBar(job)
@@ -239,6 +260,9 @@ struct WorkspaceView: View {
         guard let saved = workspace.savedJob else { return job.kind.title }
         if needsRepair { return "Schedule unavailable · Save Job to retry" }
         if let next = saved.schedule.nextDate() {
+            if saved.kind == .cleanup && saved.scheduledCleanupMode == .preview {
+                return "Next preview \(next.formatted(date: .abbreviated, time: .shortened))"
+            }
             return "Next run \(next.formatted(date: .abbreviated, time: .shortened))"
         }
         return saved.schedule.frequency == .manual ? "Runs on demand" : "Schedule paused"
@@ -248,9 +272,26 @@ struct WorkspaceView: View {
         if workspace.draft?.id == job.id { return }
         if workspace.hasChanges {
             pendingSelection = job
+            pendingRun = nil
             confirmingDiscard = true
         } else {
             workspace.select(job)
+        }
+    }
+
+    private func openNotificationHistory() {
+        guard loaded, workspace.progress == nil, let destination = appDelegate.notificationDestination else { return }
+        appDelegate.notificationDestination = nil
+        guard let job = workspace.jobs.first(where: { $0.id == destination.jobID }) else {
+            workspace.error = "This job is no longer in Cleanup."
+            return
+        }
+        if workspace.draft?.id != job.id && workspace.hasChanges {
+            pendingSelection = job
+            pendingRun = destination.runID
+            confirmingDiscard = true
+        } else {
+            workspace.showHistory(destination.runID, for: job)
         }
     }
 }

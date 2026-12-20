@@ -21,6 +21,13 @@ public enum Frequency: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
+public enum ScheduledCleanupMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case preview, moveToTrash
+
+    public var id: String { rawValue }
+    public var title: String { self == .preview ? "Preview only" : "Move to Trash" }
+}
+
 public struct Schedule: Codable, Equatable, Sendable {
     public var frequency: Frequency = .manual
     public var enabled = false
@@ -72,10 +79,52 @@ public struct Job: Identifiable, Codable, Equatable, Sendable {
     public var cleanup = CleanupOptions()
     public var script = ScriptOptions()
     public var schedule = Schedule()
+    public var scheduledCleanupMode = ScheduledCleanupMode.preview
+    public var notifyOnFailures = false
 
     public init(kind: JobKind) {
         self.kind = kind
         name = kind.title
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, kind, cleanup, script, schedule, scheduledCleanupMode, previewScheduleEnabled, notifyOnFailures
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        name = try values.decode(String.self, forKey: .name)
+        kind = try values.decode(JobKind.self, forKey: .kind)
+        cleanup = try values.decode(CleanupOptions.self, forKey: .cleanup)
+        script = try values.decode(ScriptOptions.self, forKey: .script)
+        schedule = try values.decode(Schedule.self, forKey: .schedule)
+        // v0.1 only supported cleanup schedules that move folders to Trash.
+        scheduledCleanupMode = try values.decodeIfPresent(ScheduledCleanupMode.self, forKey: .scheduledCleanupMode)
+            ?? (schedule.frequency == .manual ? .preview : .moveToTrash)
+        if kind == .cleanup && scheduledCleanupMode == .preview,
+           try values.decodeIfPresent(Bool.self, forKey: .previewScheduleEnabled) == true {
+            schedule.enabled = true
+        }
+        notifyOnFailures = try values.decodeIfPresent(Bool.self, forKey: .notifyOnFailures) ?? false
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(id, forKey: .id)
+        try values.encode(name, forKey: .name)
+        try values.encode(kind, forKey: .kind)
+        try values.encode(cleanup, forKey: .cleanup)
+        try values.encode(script, forKey: .script)
+        try values.encode(scheduledCleanupMode, forKey: .scheduledCleanupMode)
+        try values.encode(notifyOnFailures, forKey: .notifyOnFailures)
+        var compatibleSchedule = schedule
+        if kind == .cleanup && scheduledCleanupMode == .preview && schedule.isActive {
+            // A v0.1 runner sharing this data directory must never treat a preview as a cleanup.
+            compatibleSchedule.enabled = false
+            try values.encode(true, forKey: .previewScheduleEnabled)
+        }
+        try values.encode(compatibleSchedule, forKey: .schedule)
     }
 
     public func validate() throws {
@@ -102,11 +151,14 @@ public struct Job: Identifiable, Codable, Equatable, Sendable {
 
 public enum CleanupError: LocalizedError {
     case message(String)
+    case scanFailure(String)
+    case trashAccessRequired(String)
     case busy
 
     public var errorDescription: String? {
         switch self {
-        case .message(let message): message
+        case .message(let message), .scanFailure(let message): message
+        case .trashAccessRequired: "macOS blocked access to this Trash item. You can also use Put Back in Finder."
         case .busy: "This job is already running. Try again when it finishes."
         }
     }
@@ -125,6 +177,13 @@ public struct RunRecord: Identifiable, Codable, Sendable {
     public var exitCode: Int32?
     public var summary = "Running…"
     public var output = ""
+    public var preview: ScheduledPreview?
+    public var trashedFolders: [TrashedFolder]?
 
     public init(trigger: RunTrigger) { self.trigger = trigger }
+}
+
+public struct ScheduledPreview: Codable, Sendable {
+    public let options: CleanupOptions
+    public let result: ScanResult
 }

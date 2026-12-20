@@ -1,3 +1,4 @@
+import AppKit
 import CleanupCore
 import Foundation
 import SwiftUI
@@ -10,6 +11,7 @@ final class Workspace {
     }
 
     private let store = JobStore()
+    @ObservationIgnored private var refreshToken = UUID()
     private var runner: URL {
         Bundle.main.executableURL!.deletingLastPathComponent().appending(path: "CleanupRunner")
     }
@@ -24,6 +26,7 @@ final class Workspace {
     var progress: String?
     var error: String?
     var registered = false
+    var notificationPermission = NotificationPermission.unavailable
 
     var savedJob: Job? { jobs.first { $0.id == draft?.id } }
     var hasChanges: Bool { draft != savedJob }
@@ -32,26 +35,40 @@ final class Workspace {
         do {
             jobs = try store.jobs()
             select(jobs.first)
+            refreshNotificationPermission()
         } catch {
             self.error = error.localizedDescription
         }
     }
 
-    func select(_ job: Job?) {
+    func select(_ job: Job?, runID: UUID? = nil) {
+        refreshToken = UUID()
         draft = job
         reviewedOptions = nil
         records = []
-        selectedRun = nil
-        page = .job
+        selectedRun = runID
+        page = runID == nil ? .job : .history
         registered = false
         if let job, jobs.contains(where: { $0.id == job.id }) {
             refresh(id: job.id, checkRegistration: job.schedule.isActive)
         }
     }
 
+    func showHistory(_ runID: UUID, for job: Job) {
+        if draft?.id == job.id {
+            selectedRun = runID
+            page = .history
+            refresh(id: job.id, checkRegistration: job.schedule.isActive)
+        } else {
+            select(job, runID: runID)
+        }
+    }
+
     func refresh(id: UUID, checkRegistration: Bool = false) {
         let store = store
         let runner = runner
+        let token = UUID()
+        refreshToken = token
         Task {
             do {
                 let result = try await Task.detached {
@@ -59,21 +76,22 @@ final class Workspace {
                     let isRegistered = checkRegistration ? store.scheduleIsRegistered(id, runner: runner) : nil
                     return (history, isRegistered)
                 }.value
-                guard draft?.id == id else { return }
+                guard draft?.id == id, refreshToken == token else { return }
                 records = result.0
                 if selectedRun == nil || !records.contains(where: { $0.id == selectedRun }) {
                     selectedRun = records.first?.id
                 }
                 if let isRegistered = result.1 { registered = isRegistered }
             } catch {
-                self.error = error.localizedDescription
+                if draft?.id == id, refreshToken == token { self.error = error.localizedDescription }
             }
         }
     }
 
     func needsReview(_ job: Job) -> Bool {
-        guard job.kind == .cleanup, job.schedule.isActive else { return false }
+        guard job.kind == .cleanup, job.schedule.isActive, job.scheduledCleanupMode == .moveToTrash else { return false }
         let previouslyApproved = savedJob?.schedule.isActive == true && savedJob?.cleanup == job.cleanup
+            && savedJob?.scheduledCleanupMode == .moveToTrash
         return !previouslyApproved && reviewedOptions != job.cleanup
     }
 
@@ -109,6 +127,65 @@ final class Workspace {
         }
     }
 
+    func review(_ historicalPreview: ScheduledPreview) {
+        guard let job = draft else { return }
+        guard job.cleanup == historicalPreview.options else {
+            error = "The folder rules changed after this run. Use Preview Cleanup to scan with the current rules."
+            return
+        }
+        reviewedOptions = job.cleanup
+        preview = historicalPreview.result
+    }
+
+    func restore(runID: UUID, folderID: UUID) {
+        guard let jobID = draft?.id else { return }
+        perform("Restoring folder…") { [store] in
+            let restore: @Sendable () throws -> RunRecord = {
+                try JobRunner(store: store).restore(jobID: jobID, runID: runID, folderID: folderID)
+            }
+            let updated: RunRecord
+            do {
+                updated = try await Task.detached(operation: restore).value
+            } catch CleanupError.trashAccessRequired(let path) {
+                guard let folder = try self.selectTrashedFolder(path) else { return }
+                let hasAccess = folder.startAccessingSecurityScopedResource()
+                defer { if hasAccess { folder.stopAccessingSecurityScopedResource() } }
+                updated = try await Task.detached(operation: restore).value
+            }
+            if let index = self.records.firstIndex(where: { $0.id == runID }) {
+                self.records[index] = updated
+            }
+        }
+    }
+
+    private func selectTrashedFolder(_ path: String) throws -> URL? {
+        let item = URL(fileURLWithPath: path)
+        let panel = NSOpenPanel()
+        panel.title = "Select the Folder in Trash"
+        panel.message = "Select \(item.lastPathComponent) to let Cleanup restore that folder."
+        panel.prompt = "Restore"
+        panel.directoryURL = item.deletingLastPathComponent()
+        panel.showsHiddenFiles = true
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.resolvesAliases = false
+        guard panel.runModal() == .OK, let selected = panel.url else { return nil }
+        guard canonicalPath(selected.path) == path else {
+            throw CleanupError.message("Choose the exact folder recorded in Trash for this run.")
+        }
+        return selected
+    }
+
+    func refreshNotificationPermission() {
+        Task { notificationPermission = await FailureNotification.permission() }
+    }
+
+    func requestNotificationPermission() {
+        perform("Requesting notification permission…") {
+            self.notificationPermission = try await FailureNotification.requestPermission()
+        }
+    }
+
     func run(preview: ScanResult? = nil) {
         guard let job = draft else { return }
         let wasEdited = hasChanges
@@ -130,11 +207,13 @@ final class Workspace {
             self.records = result.1
             self.selectedRun = result.0?.id
             self.page = .history
+            if let run = result.0 { try await FailureNotification(job: job, run: run)?.deliver() }
         }
     }
 
     private func perform(_ progress: String, action: @escaping () async throws -> Void) {
         guard self.progress == nil else { return }
+        refreshToken = UUID()
         self.progress = progress
         Task {
             defer { self.progress = nil }
