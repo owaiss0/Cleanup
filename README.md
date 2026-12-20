@@ -2,7 +2,13 @@
 
 A native SwiftUI app for cleaning generated folders and scheduling shell scripts on macOS 14 or later. [Visit the Cleanup website](https://owaiss0.github.io/Cleanup/).
 
-## Build and open
+## Install Cleanup
+
+[Download Cleanup.dmg](https://github.com/owaiss0/Cleanup/releases/latest/download/Cleanup.dmg) for Apple silicon and Intel Macs running macOS 14 or later. Open the disk image, drag Cleanup into Applications, and open it from there.
+
+Version 0.1.0 is ad hoc signed. If macOS blocks the first launch, follow [Apple’s guide to opening an app you trust](https://support.apple.com/en-us/102445). The [GitHub release](https://github.com/owaiss0/Cleanup/releases/latest) includes a SHA-256 checksum.
+
+## Build from source
 
 ```sh
 ./Scripts/build-app.sh
@@ -10,6 +16,8 @@ open build/Cleanup.app
 ```
 
 The script uses the Swift toolchain and macOS SDK and produces an ad hoc-signed local app for the current Mac. Keep the app at a stable path once you turn on schedules. If you move it, open it at the new location and save each scheduled job to update its runner path.
+
+Run `./Scripts/build-dmg.sh` to build a universal disk image and checksum in `build/`.
 
 ## Create a job
 
