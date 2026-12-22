@@ -134,7 +134,7 @@
           </ol>
           <div class="install-note">
             <h3>If macOS can’t verify Cleanup</h3>
-            <p>The published build is ad hoc signed and hasn’t been notarized. If you trust the download and macOS blocks it after the first launch attempt, open <strong>System Settings → Privacy &amp; Security</strong> and choose <strong>Open Anyway</strong> for Cleanup.</p>
+            <p>If macOS shows <strong>“Cleanup.app” Not Opened</strong> for a release you trust, click <strong>Done</strong> and make sure you’re opening the copy in <strong>Applications</strong>. After attempting to open it, go to <strong>System Settings → Privacy &amp; Security</strong>, choose <strong>Open Anyway</strong> for Cleanup, and confirm.</p>
             <p><a href="https://support.apple.com/en-us/102445">Apple’s guide to opening an app you trust</a></p>
           </div>
           <a class="text-link" href="https://github.com/owaiss0/Cleanup/releases/latest">View release notes <span aria-hidden="true">↗</span></a>
@@ -161,6 +161,18 @@ open build/Cleanup.app</code></pre>
             </div>
             <a class="text-link" href="https://github.com/owaiss0/Cleanup/blob/main/README.md">Read the build guide <span aria-hidden="true">↗</span></a>
           </div>
+          <details class="notarize-guide">
+            <summary>Sign and notarize a release</summary>
+            <p>For maintainers with a Developer ID Application certificate and a <code>notarytool</code> keychain profile. This command creates a new disk image with Apple’s ticket attached after approval.</p>
+            <div class="terminal" data-copy-block role="group" aria-label="Notarization command">
+              <div class="terminal__bar"><span>Terminal</span><button class="copy-button" type="button" hidden>Copy notarization command</button></div>
+              <pre><code>CLEANUP_CODESIGN_IDENTITY="Developer ID Application: YOUR NAME (TEAM ID)" \
+CLEANUP_NOTARY_PROFILE="cleanup-notary" \
+./Scripts/build-dmg.sh</code></pre>
+              <span class="visually-hidden" role="status"></span>
+            </div>
+            <a class="text-link" href="https://github.com/owaiss0/Cleanup/blob/main/README.md#sign-and-notarize-a-release">Read the signing setup <span aria-hidden="true">↗</span></a>
+          </details>
         </div>
       </div>
     </section>

@@ -8,15 +8,20 @@ if [[ -n "$notary_profile" && "$signing_identity" == "-" ]]; then
     printf 'Set CLEANUP_CODESIGN_IDENTITY to a Developer ID Application identity for notarization.\n' >&2
     exit 64
 fi
+if ! command -v uv >/dev/null 2>&1; then
+    printf 'Install uv before packaging Cleanup. See the build guide in README.md.\n' >&2
+    exit 69
+fi
 ./Scripts/build-app.sh release
 
 staging="$(mktemp -d "$PWD/build/.dmg.XXXXXX")"
 trap 'rm -rf "$staging"' EXIT
-mkdir "$staging/volume"
-ditto build/Cleanup.app "$staging/volume/Cleanup.app"
-ln -s /Applications "$staging/volume/Applications"
-
-hdiutil create -volname Cleanup -srcfolder "$staging/volume" -fs HFS+ -format UDZO "$staging/Cleanup.dmg"
+swift Scripts/InstallerArtwork.swift "$staging/Installer.png"
+uv tool run --from 'dmgbuild==2.0.0' dmgbuild \
+    -s Scripts/dmg-layout.py \
+    -D "app=$PWD/build/Cleanup.app" \
+    -D "background=$staging/Installer.png" \
+    Cleanup "$staging/Cleanup.dmg"
 if [[ "$signing_identity" != "-" ]]; then
     /usr/bin/codesign --force --sign "$signing_identity" --identifier local.cleanup.disk-image --timestamp "$staging/Cleanup.dmg"
 fi

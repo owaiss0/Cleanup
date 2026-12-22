@@ -12,7 +12,7 @@ The [published GitHub release](https://github.com/owaiss0/Cleanup/releases/lates
 cd ~/Downloads && shasum -a 256 -c Cleanup.dmg.sha256
 ```
 
-The published build is ad hoc signed and hasn’t been notarized. If you trust the download and macOS blocks Cleanup on the first launch attempt, open **System Settings → Privacy & Security** and choose **Open Anyway** for Cleanup. [Apple’s guide to opening an app you trust](https://support.apple.com/en-us/102445)
+If macOS shows **“Cleanup.app” Not Opened** for an ad hoc-signed release you trust, click **Done**. Make sure Cleanup is in **Applications** and try opening that copy. Then open **System Settings → Privacy & Security**, choose **Open Anyway** for Cleanup, and confirm. [Apple’s guide to opening an app you trust](https://support.apple.com/en-us/102445)
 
 The rest of this README describes the current source build.
 
@@ -23,11 +23,21 @@ The rest of this README describes the current source build.
 open build/Cleanup.app
 ```
 
-Use a native Apple silicon terminal with Xcode 26 or later, or the matching Command Line Tools. The script builds an ad hoc-signed arm64 app by default. Run `./Scripts/build-dmg.sh` to build an Apple silicon disk image with a checksum in `build/`.
+Use a native Apple silicon terminal with Xcode 26 or later, or the matching Command Line Tools. The script builds an ad hoc-signed arm64 app by default. Install [uv](https://docs.astral.sh/uv/getting-started/installation/) to package it, then run `./Scripts/build-dmg.sh`. The script writes the drag-to-Applications disk image and its checksum in `build/`.
 
 Keep the app in a stable location while using schedules. After moving or upgrading it, use **Schedules → Repair All Schedules** so each agent points at the current runner.
 
-For distribution, set `CLEANUP_CODESIGN_IDENTITY` to a Developer ID Application identity in the keychain. Set `CLEANUP_NOTARY_PROFILE` to a configured `notarytool` keychain profile when building the disk image to submit it and staple the approved ticket. This requires Xcode and an Apple developer account with signing and notarization access. [Apple’s notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution/)
+### Sign and notarize a release
+
+Install your **Developer ID Application** certificate and private key in Keychain. Set up a `notarytool` keychain profile called `cleanup-notary`. Replace the example signing identity with the exact name from your keychain. [Apple’s notarization setup guide](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
+
+```sh
+CLEANUP_CODESIGN_IDENTITY="Developer ID Application: YOUR NAME (TEAM ID)" \
+CLEANUP_NOTARY_PROFILE="cleanup-notary" \
+./Scripts/build-dmg.sh
+```
+
+This signs the app and disk image, submits the disk image to Apple, and staples the approved ticket before generating the checksum. Distribute the new DMG and checksum together. [Apple’s distribution guide](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution)
 
 ## Jobs and schedules
 
