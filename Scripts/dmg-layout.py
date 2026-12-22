@@ -8,7 +8,7 @@ icon = str(application / "Contents" / "Resources" / "Cleanup.icns")
 format = "UDZO"
 
 background = defines["background"]
-window_rect = ((180, 160), (560, 320))
+window_rect = ((180, 160), (560, 380))
 default_view = "icon-view"
 show_toolbar = False
 show_sidebar = False
@@ -20,4 +20,4 @@ arrange_by = None
 icon_size = 96
 text_size = 14
 label_pos = "bottom"
-icon_locations = {application.name: (140, 204), "Applications": (420, 204)}
+icon_locations = {application.name: (140, 248), "Applications": (420, 248)}

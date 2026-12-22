@@ -8,9 +8,9 @@ enum ArtworkError: Error {
 guard CommandLine.arguments.count == 2 else { throw ArtworkError.missingOutputPath }
 
 let width = 560
-let height = 320
+let height = 380
 let canvas = NSRect(x: 0, y: 0, width: width, height: height)
-let arrowY: CGFloat = 116
+let arrowY: CGFloat = 132
 let forest = NSColor(srgbRed: 0.07, green: 0.19, blue: 0.16, alpha: 1)
 let pine = NSColor(srgbRed: 0.12, green: 0.29, blue: 0.24, alpha: 1)
 let sage = NSColor(srgbRed: 0.43, green: 0.49, blue: 0.46, alpha: 1)
@@ -37,15 +37,15 @@ forest.setFill()
 canvas.fill()
 NSGradient(starting: forest, ending: pine)?.draw(in: canvas, angle: 20)
 
-let tray = NSBezierPath(roundedRect: NSRect(x: 28, y: 28, width: 504, height: 170), xRadius: 20, yRadius: 20)
+let tray = NSBezierPath(roundedRect: NSRect(x: 28, y: 44, width: 504, height: 170), xRadius: 20, yRadius: 20)
 sage.setFill()
 tray.fill()
 mint.withAlphaComponent(0.25).setStroke()
 tray.lineWidth = 1
 tray.stroke()
 
-drawCentered("Install Cleanup", top: 30, font: .systemFont(ofSize: 31, weight: .semibold), color: .white)
-drawCentered("Drag Cleanup to Applications.", top: 75, font: .systemFont(ofSize: 15), color: mint)
+drawCentered("Install Cleanup", top: 72, font: .systemFont(ofSize: 31, weight: .semibold), color: .white)
+drawCentered("Drag Cleanup to Applications.", top: 116, font: .systemFont(ofSize: 15), color: mint)
 
 let arrow = NSBezierPath()
 arrow.move(to: NSPoint(x: 253, y: arrowY))
