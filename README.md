@@ -4,9 +4,9 @@ A native SwiftUI app for cleaning generated folders and scheduling shell scripts
 
 ## Install Cleanup
 
-[Download Cleanup.dmg](https://github.com/owaiss0/Cleanup/releases/latest/download/Cleanup.dmg) for Apple silicon and Intel Macs running macOS 14 or later. Open the disk image, drag Cleanup into Applications, and open it from there.
+[Download Cleanup.dmg](https://github.com/owaiss0/Cleanup/releases/latest/download/Cleanup.dmg) for Apple silicon and Intel Macs. Open the disk image, drag Cleanup into Applications, and open it from there.
 
-Version 0.1.0 is ad hoc signed. If macOS blocks the first launch, follow [Apple’s guide to opening an app you trust](https://support.apple.com/en-us/102445). The [GitHub release](https://github.com/owaiss0/Cleanup/releases/latest) includes a SHA-256 checksum.
+The [published GitHub release](https://github.com/owaiss0/Cleanup/releases/latest) lists the download version, features, and SHA-256 checksum. This README describes the current source build. If macOS blocks an ad hoc-signed build, follow [Apple’s guide to opening an app you trust](https://support.apple.com/en-us/102445).
 
 ## Build from source
 
@@ -15,23 +15,35 @@ Version 0.1.0 is ad hoc signed. If macOS blocks the first launch, follow [Apple�
 open build/Cleanup.app
 ```
 
-The script uses the Swift toolchain and macOS SDK and produces an ad hoc-signed local app for the current Mac. Keep the app at a stable path once you turn on schedules. If you move it, open it at the new location and save each scheduled job to update its runner path.
+The script builds an ad hoc-signed app for the current Mac by default. Run `./Scripts/build-dmg.sh` to build a universal disk image with a checksum in `build/`.
 
-Run `./Scripts/build-dmg.sh` to build a universal disk image and checksum in `build/`.
+Keep the app in a stable location while using schedules. After moving or upgrading it, use **Schedules → Repair All Schedules** so each agent points at the current runner.
 
-## Create a job
+For distribution, set `CLEANUP_CODESIGN_IDENTITY` to a Developer ID Application identity in the keychain. Set `CLEANUP_NOTARY_PROFILE` to a configured `notarytool` keychain profile when building the disk image to submit it and staple the approved ticket. This requires Xcode and an Apple developer account with signing and notarization access. [Apple’s notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution/)
 
-- **Folder Cleanup** scans project folders you choose. It matches `node_modules` next to `package.json` and specific `out` folders you add. Exclude projects you want to keep and adjust the minimum age, which defaults to seven days based on the folder’s modification date. Preview the exact paths before a manual cleanup or before enabling a schedule. Cleanup skips symlinked paths and folders that contain Git-tracked files. Matching folders go to the Trash.
-- **Shell Script** runs pasted or imported Bash, Zsh, or POSIX shell scripts. Importing copies the text into Cleanup. Set a working directory if the script needs one. Shell jobs run as your account with the standard macOS and Homebrew directories on `PATH`.
-- **Schedule** supports daily and weekly times through per-user `launchd` jobs. New folder jobs default to **Preview only**, which records paths and estimated sizes in History. Choose **Move to Trash** to clean on a schedule. Existing enabled schedules keep their action. Schedules run while you’re logged in, including when Cleanup is closed. macOS runs a missed calendar job on wake if the Mac was asleep.
-- **History** keeps the last 50 runs per job. Use **Review & Clean** to approve a scheduled preview or **Restore** to return a folder to its original location. Restore applies to folders moved by v0.2 while they’re still in Trash and skips occupied or replaced destination paths. If macOS blocks access, Cleanup asks you to select the specific folder in Trash. Jobs and history are stored in `~/Library/Application Support/Cleanup`.
-- **Notifications** can be enabled per job. Once macOS grants permission, failures can notify you when Cleanup is closed. Open a notification to view the run in History.
+## Jobs and schedules
+
+- **Folder Cleanup** scans your project roots for `node_modules` beside `package.json`, explicitly chosen `out` folders, or enabled presets for Next.js output, JavaScript `dist`, Python bytecode, and Cargo builds. Use exclusions and minimum folder age to narrow matches. Preview paths, filter the list, sort by size, and choose which folders go to Trash. Cleanup skips symlinked paths, tracked files, and nested Git repositories. If a folder has changed since the preview, scan it again before moving it.
+- **Shell Script** runs Bash, Zsh, or POSIX shell scripts as your user. Import copies script text into Cleanup. It preserves supported shebang options when the interpreter matches the selected shell. Set a working directory, per-job environment variables, and an optional timeout. Manual runs show live output and can be stopped. **Save & Run** also saves draft edits. Environment values and script text are saved as plain text and included in exports.
+- **Schedule** supports daily, weekly, weekdays, and intervals from 1 to 1,440 minutes through per-user `launchd` jobs. Schedules run while logged in, including when Cleanup is closed. Set how calendar runs delivered more than five minutes late are handled. A busy scheduled attempt can wait up to a minute or be recorded as skipped. **Pause All Schedules** pauses future attempts while preserving individual settings.
+- **Scheduled cleanup** defaults to **Preview only**. Review those runs from History. A new or changed automatic **Move to Trash** schedule requires a complete preview. If a scheduled Trash scan is incomplete, including when a project drive is offline, the run is skipped without moving any folders.
+- **Duplicate and export** are in each job’s options menu. Import a job definition with **+ → Import Job**. Copies and imports start with schedules paused, ready for reviewing local paths and settings.
+
+## History and Restore
+
+**History keeps runs for the lifetime of the job.** It includes output, duration, exit status, and any skipped or interrupted outcomes. Open **Manage History** to delete a chosen number of the oldest eligible runs, or all eligible runs. Unfinished runs and entries with unresolved folders in Trash are protected.
+
+Use the **Restore** tab to return a folder to its original location, individually or with **Restore All**. Occupied paths and replaced folders are reported per item. When access is blocked or recovery needs help locating a folder, use the individual Restore action to select the folder in Trash. If an item has already been put back or permanently removed, you can choose **Forget Restore Entry** to release its History protection. Removing a job with unresolved recovery information archives it so its History and Restore tab stay accessible.
+
+Jobs, History, and diagnostics are stored in `~/Library/Application Support/Cleanup`. Enable **Notify me when this job fails** for job-specific macOS alerts. Click a notification to open the matching History record.
 
 ## Run the checks
 
 ```sh
 swift test
+./Scripts/build-app.sh
+build/Cleanup.app/Contents/MacOS/CleanupRunner --notification-smoke-test
 CLEANUP_TEST_RUNNER="$PWD/build/Cleanup.app/Contents/MacOS/CleanupRunner" swift test --filter launchdFiresCalendarJobAndPausesIt
 ```
 
-The second check creates temporary user LaunchAgents for a script and a preview-only cleanup. It waits for both calendar runs, moves and restores a disposable folder from the saved preview, and removes the agents afterward.
+The notification smoke check verifies that the packaged runner can read macOS notification authorization settings without requesting permission. The launchd check creates temporary user agents, waits for their scheduled runs, moves and restores a disposable folder, and removes the agents afterward. GitHub Actions tests on Intel and Apple silicon and builds the universal DMG.

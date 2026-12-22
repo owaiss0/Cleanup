@@ -1,0 +1,47 @@
+name: macOS checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift test
+      - run: ./Scripts/build-app.sh debug
+      - name: Check packaged notification context
+        timeout-minutes: 2
+        run: build/Cleanup.app/Contents/MacOS/CleanupRunner --notification-smoke-test
+
+  package:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./Scripts/build-dmg.sh
+      - name: Verify bundle and disk image
+        run: |
+          for executable in Cleanup CleanupRunner; do
+            xcrun lipo -verify_arch arm64 x86_64 "build/Cleanup.app/Contents/MacOS/$executable"
+          done
+          codesign --verify --deep --strict build/Cleanup.app
+          cd build
+          shasum -a 256 -c Cleanup.dmg.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Cleanup-universal
+          path: |
+            build/Cleanup.dmg
+            build/Cleanup.dmg.sha256

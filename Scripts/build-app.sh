@@ -51,8 +51,15 @@ fi
 
 swift Scripts/AppIcon.swift "$staging/Cleanup.iconset"
 iconutil --convert icns "$staging/Cleanup.iconset" --output "$contents/Resources/Cleanup.icns"
-/usr/bin/codesign --force --sign - "$contents/MacOS/CleanupRunner"
-/usr/bin/codesign --force --sign - "$app"
+signing_identity="${CLEANUP_CODESIGN_IDENTITY:--}"
+if [[ "$signing_identity" == "-" ]]; then
+    /usr/bin/codesign --force --sign - --identifier local.cleanup.runner "$contents/MacOS/CleanupRunner"
+    /usr/bin/codesign --force --sign - "$app"
+else
+    /usr/bin/codesign --force --sign "$signing_identity" --options runtime --timestamp \
+        --identifier local.cleanup.runner "$contents/MacOS/CleanupRunner"
+    /usr/bin/codesign --force --sign "$signing_identity" --options runtime --timestamp "$app"
+fi
 /usr/bin/codesign --verify --deep --strict "$app"
 if [[ -e build/Cleanup.app ]]; then
     mv build/Cleanup.app "$staging/previous.app"

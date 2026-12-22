@@ -24,7 +24,7 @@ public struct FailureNotification: Sendable {
     public let body: String
 
     public init?(job: Job, run: RunRecord) {
-        guard job.notifyOnFailures, let code = run.exitCode, code != 0 else { return nil }
+        guard job.notifyOnFailures, run.disposition != .cancelled, let code = run.exitCode, code != 0 else { return nil }
         jobID = job.id
         runID = run.id
         title = job.name

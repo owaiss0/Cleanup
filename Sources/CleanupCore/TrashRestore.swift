@@ -16,12 +16,55 @@ struct FolderIdentity: Codable, Equatable, Sendable {
 }
 
 public struct TrashedFolder: Identifiable, Codable, Sendable {
-    public private(set) var id = UUID()
+    public let id: UUID
     public let originalPath: String
     public let trashPath: String
     public internal(set) var restoredAt: Date?
     let identity: FolderIdentity
     let originalParent: FolderIdentity
+
+    init(id: UUID = UUID(), originalPath: String, trashPath: String, identity: FolderIdentity,
+         originalParent: FolderIdentity, restoredAt: Date? = nil) {
+        self.id = id
+        self.originalPath = originalPath
+        self.trashPath = trashPath
+        self.identity = identity
+        self.originalParent = originalParent
+        self.restoredAt = restoredAt
+    }
+}
+
+struct TrashMove: Codable, Sendable {
+    var id = UUID()
+    let originalPath: String
+    let identity: FolderIdentity
+    let originalParent: FolderIdentity
+    let trashDirectory: String?
+
+    var originalIsPresent: Bool { matches(at: originalPath) }
+
+    func matches(at path: String) -> Bool {
+        var info = stat()
+        return lstat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR
+            && FolderIdentity(info) == identity && canonicalPath(path) == path
+    }
+
+    func locate() -> TrashedFolder? {
+        guard let trashDirectory,
+              let entries = try? FileManager.default.contentsOfDirectory(atPath: trashDirectory),
+              let path = entries.lazy.map({ trashDirectory + "/" + $0 }).first(where: matches(at:)) else {
+            return nil
+        }
+        return record(in: path)
+    }
+
+    func record(in path: String?) -> TrashedFolder {
+        let suggested = trashDirectory.map {
+            $0 + "/" + URL(fileURLWithPath: originalPath).lastPathComponent
+        } ?? originalPath
+        return TrashedFolder(id: id, originalPath: originalPath, trashPath: path ?? suggested,
+                             identity: identity, originalParent: originalParent)
+    }
 }
 
 enum TrashRestore {

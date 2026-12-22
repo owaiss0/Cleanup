@@ -95,27 +95,28 @@
     <section class="section features" id="features" aria-labelledby="features-heading">
       <div class="wrap">
         <h2 id="features-heading">Cleanup features</h2>
+        <p>These features describe the current source build. Check the release notes for the version available to download.</p>
         <div class="feature-grid grid">
           <article class="feature">
             <span class="feature-icon" aria-hidden="true">⌑</span>
             <h3>Project folders and exclusions</h3>
-            <p>Scan selected project folders for <code>node_modules</code> beside a <code>package.json</code>. Add exact <code>out</code> paths, exclude folders, and set a minimum folder age. The default is seven days.</p>
+            <p>Scan project folders for <code>node_modules</code>, selected <code>out</code> paths, and opt-in build and cache presets. Exclude paths you want to keep and set a minimum folder age.</p>
           </article>
           <article class="feature">
             <span class="feature-icon" aria-hidden="true">✓</span>
             <h3>Preview and Trash</h3>
-            <p>Check the paths and estimated sizes, then choose what goes to Trash. Cleanup skips symlinked paths and folders containing Git-tracked files.</p>
+            <p>Filter paths and sort by size before moving selected folders to Trash. Cleanup protects Git-tracked files and nested repositories. Restore folders individually or together.</p>
           </article>
           <article class="feature">
             <span class="feature-icon feature-icon--mono" aria-hidden="true">&gt;_</span>
             <h3>Shell scripts and working folders</h3>
-            <p>Paste or import a script, choose Zsh, Bash, or <code>sh</code>, and set its working directory. Use Run Now to start it manually.</p>
+            <p>Paste or import a shell script. Set its working directory, environment, and timeout. Start it manually to see live output or stop the run.</p>
           </article>
           <article class="feature">
             <span class="feature-icon" aria-hidden="true">◷</span>
             <h3>Schedules and run history</h3>
-            <p>Set daily or weekly runs, pause a schedule, and see its next run. macOS <code>launchd</code> runs jobs while you’re logged in, even with Cleanup closed.</p>
-            <p>History keeps the last 50 runs per job with output, duration, and exit status.</p>
+            <p>Set calendar or interval runs, or pause all schedules. macOS <code>launchd</code> runs jobs while you’re logged in, even with Cleanup closed.</p>
+            <p>History keeps runs for the lifetime of each job. Delete a chosen number of older runs from Manage History.</p>
           </article>
         </div>
       </div>
@@ -130,7 +131,7 @@
             <li>Drag <strong>Cleanup</strong> into <strong>Applications</strong>.</li>
             <li>Open Cleanup from Applications.</li>
           </ol>
-          <p class="install-note">Apple hasn’t notarized version 0.1.0. If macOS blocks the first launch, see <a href="https://support.apple.com/en-us/102445">Apple’s instructions for opening an app you trust</a>.</p>
+          <p class="install-note">For an ad hoc-signed download, see <a href="https://support.apple.com/en-us/102445">Apple’s instructions for opening an app you trust</a> if macOS blocks the first launch.</p>
           <a class="text-link" href="https://github.com/owaiss0/Cleanup/releases/latest">View release notes <span aria-hidden="true">↗</span></a>
         </div>
         <div class="source-build" id="build">

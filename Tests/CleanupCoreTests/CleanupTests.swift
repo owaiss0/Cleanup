@@ -267,3 +267,255 @@ func launchdFiresCalendarJobAndPausesIt() async throws {
     try fixtures.store.save(job, runner: runner)
     #expect(!fixtures.store.scheduleIsRegistered(job.id))
 }
+
+@Test func refusesNestedRepositoriesAndEditedPreviewContents() throws {
+    let fixtures = try Fixtures()
+    defer { fixtures.remove() }
+    let out = try fixtures.makeFolder("work/out")
+    let nested = try fixtures.makeFolder("work/out/nested")
+    let file = nested.appending(path: "file.txt")
+    try Data("old".utf8).write(to: file)
+    var options = CleanupOptions()
+    options.roots = [out.deletingLastPathComponent().path]
+    options.outFolders = [out.path]
+    options.minimumAgeDays = 0
+
+    let candidate = try #require(Scanner().scan(options).candidates.first)
+    try Data("changed in place".utf8).write(to: file)
+    #expect(throws: CleanupError.self) { try Scanner().moveToTrash(candidate, options: options) }
+    #expect(FileManager.default.fileExists(atPath: file.path))
+
+    let git = "/usr/bin/git"
+    #expect(try Command.run(git, ["init", "-q"], directory: nested).status == 0)
+    #expect(try Command.run(git, ["add", "file.txt"], directory: nested).status == 0)
+    let scan = try Scanner().scan(options)
+    #expect(scan.candidates.isEmpty)
+    #expect(scan.notes.contains { $0.contains("nested Git repository") })
+}
+
+@Test func presetsAreOptInAndCheckProjectMarkers() throws {
+    let fixtures = try Fixtures()
+    defer { fixtures.remove() }
+    let modules = try fixtures.project("projects/javascript")
+    let next = try fixtures.makeFolder("projects/javascript/.next")
+    let dist = try fixtures.makeFolder("projects/javascript/dist")
+    let unrelated = try fixtures.makeFolder("projects/unrelated/dist")
+    let cargo = try fixtures.makeFolder("projects/rust/target")
+    try Data("[package]".utf8).write(to: cargo.deletingLastPathComponent().appending(path: "Cargo.toml"))
+    let python = try fixtures.makeFolder("projects/python/__pycache__")
+    try Data([0]).write(to: python.appending(path: "sample.pyc"))
+
+    var options = CleanupOptions()
+    options.roots = [modules.deletingLastPathComponent().deletingLastPathComponent().path]
+    options.minimumAgeDays = 0
+    #expect(try Scanner().scan(options).candidates.map(\.path) == [modules.path])
+    options.includeNodeModules = false
+    options.presets = [.next, .dist, .rust, .python]
+    let result = try Scanner().scan(options)
+    #expect(Set(result.candidates.map(\.path)) == [next.path, dist.path, cargo.path, python.path])
+    #expect(!result.candidates.contains { $0.path == unrelated.path })
+}
+
+@Test func lifetimeHistoryKeepsOldRunsAndDeletesOnlyRequestedIDs() throws {
+    let fixtures = try Fixtures()
+    defer { fixtures.remove() }
+    let modules = try fixtures.project("project")
+    var job = Job(kind: .cleanup)
+    job.cleanup.roots = [modules.deletingLastPathComponent().path]
+    job.schedule.frequency = .daily
+    job.schedule.enabled = true
+    try fixtures.writeJob(job)
+    let runner = JobRunner(store: fixtures.store)
+    for _ in 0..<61 {
+        _ = try runner.run(job.id, trigger: .scheduled)
+    }
+    let history = try fixtures.store.history(job.id)
+    #expect(history.count == 61)
+    let toDelete = history.suffix(12).map(\.id)
+    try fixtures.store.deleteRuns(toDelete, jobID: job.id)
+    #expect(try fixtures.store.history(job.id).map(\.id) == history.prefix(49).map(\.id))
+}
+
+@Test func catalogAndHistoryKeepReadableEntries() throws {
+    let fixtures = try Fixtures()
+    defer { fixtures.remove() }
+    var script = Job(kind: .script)
+    script.script.source = "exit 0"
+    try fixtures.writeJob(script)
+    let damaged = try fixtures.makeFolder("Data/Jobs/\(UUID())")
+    try Data("{".utf8).write(to: damaged.appending(path: "job.json"))
+    let catalog = try fixtures.store.catalog()
+    #expect(catalog.jobs == [script])
+    #expect(catalog.issues.count == 1)
+
+    let result = try JobRunner(store: fixtures.store).run(script.id, trigger: .manual)
+    let run = try #require(result)
+    let invalid = try fixtures.makeFolder("Data/Jobs/\(script.id)/Runs")
+    try Data("{".utf8).write(to: invalid.appending(path: "\(UUID()).json"))
+    let history = try fixtures.store.historyDetails(script.id)
+    #expect(history.runs.map(\.id) == [run.id])
+    #expect(history.issues.count == 1)
+}
+
+@Test func busyAndPausedSchedulesHaveDistinctOutcomes() throws {
+    let fixtures = try Fixtures()
+    defer { fixtures.remove() }
+    var job = Job(kind: .script)
+    job.script.source = "exit 0"
+    job.schedule.frequency = .daily
+    job.schedule.enabled = true
+    try fixtures.writeJob(job)
+    let runner = JobRunner(store: fixtures.store)
+    let skipped = try fixtures.store.withJobLock(job.id) {
+        try runner.run(job.id, trigger: .scheduled)
+    }
+    #expect(skipped?.disposition == .skipped)
+    #expect(try fixtures.store.history(job.id).first?.id == skipped?.id)
+
+    try fixtures.store.setSchedulesPaused(true)
+    #expect(try runner.run(job.id, trigger: .scheduled) == nil)
+    #expect(try fixtures.store.history(job.id).count == 1)
+    try fixtures.store.setSchedulesPaused(false)
+    #expect(try runner.run(job.id, trigger: .scheduled)?.exitCode == 0)
+}
+
+@Test func incompleteAutomaticCleanupLeavesHealthyRootsUntouched() throws {
+    let fixtures = try Fixtures()
+    defer { fixtures.remove() }
+    let modules = try fixtures.project("available")
+    var job = Job(kind: .cleanup)
+    job.cleanup.roots = [modules.deletingLastPathComponent().path, fixtures.folder.appending(path: "offline").path]
+    job.cleanup.minimumAgeDays = 0
+    job.schedule.frequency = .daily
+    job.schedule.enabled = true
+    job.scheduledCleanupMode = .moveToTrash
+    try fixtures.writeJob(job)
+    let result = try JobRunner(store: fixtures.store).run(job.id, trigger: .scheduled)
+    let run = try #require(result)
+    #expect(run.disposition == .skipped)
+    #expect(run.exitCode == 1)
+    #expect(FileManager.default.fileExists(atPath: modules.path))
+}
+
+@Test func interruptedTrashMoveCanBeRecoveredAfterArchivingTheJob() throws {
+    let fixtures = try Fixtures()
+    defer { fixtures.remove() }
+    let original = try fixtures.project("project")
+    let parent = original.deletingLastPathComponent()
+    let trash = try fixtures.makeFolder("Trash")
+    let renamed = trash.appending(path: "node_modules collision")
+    var job = Job(kind: .cleanup)
+    job.cleanup.roots = [parent.path]
+    try fixtures.writeJob(job)
+
+    var info = stat()
+    var parentInfo = stat()
+    try #require(lstat(original.path, &info) == 0)
+    try #require(lstat(parent.path, &parentInfo) == 0)
+    let intent = TrashMove(originalPath: original.path, identity: FolderIdentity(info),
+                           originalParent: FolderIdentity(parentInfo), trashDirectory: trash.path)
+    var run = RunRecord(trigger: .manual)
+    run.pendingTrashMove = intent
+    try fixtures.store.writeRun(run, jobID: job.id)
+    try FileManager.default.moveItem(at: original, to: renamed)
+    let runner = JobRunner(store: fixtures.store)
+    let recovered = try runner.recoverInterruptedRuns(job.id, runs: [run])
+    #expect(recovered)
+    let interrupted = try fixtures.store.loadRun(run.id, jobID: job.id)
+    #expect(interrupted.disposition == .interrupted)
+    #expect(interrupted.trashedFolders?.first?.trashPath == renamed.path)
+    #expect(!interrupted.canDelete)
+    #expect(throws: CleanupError.self) { try fixtures.store.deleteRuns([run.id], jobID: job.id) }
+    try fixtures.store.delete(job.id)
+    #expect(try fixtures.store.jobs().isEmpty)
+    #expect(try fixtures.store.catalog().archived == [job])
+
+    let restored = try runner.restore(jobID: job.id, runID: run.id, folderID: intent.id)
+    #expect(restored.canDelete)
+    #expect(FileManager.default.fileExists(atPath: original.path))
+    try fixtures.store.deleteRuns([run.id], jobID: job.id)
+    #expect(try fixtures.store.history(job.id).isEmpty)
+}
+
+@Test func scriptPreservesShebangAndEnvironment() throws {
+    let fixtures = try Fixtures()
+    defer { fixtures.remove() }
+    var job = Job(kind: .script)
+    job.script.shell = .bash
+    job.script.source = "#!/usr/bin/env -S bash -e\nprintf '%s\\n' \"$CLEANUP_FIXTURE\"\nfalse\nprintf 'unreachable'"
+    job.script.environment = ["CLEANUP_FIXTURE": "a value with spaces"]
+    try fixtures.writeJob(job)
+    let result = try JobRunner(store: fixtures.store).run(job.id, trigger: .manual)
+    let run = try #require(result)
+    #expect(job.script.shebangShell == .bash)
+    #expect(run.exitCode == 1)
+    #expect(run.output == "a value with spaces\n")
+}
+
+@Test func commandFinishesWhenShellExitsAndSupportsTimeout() throws {
+    let start = ContinuousClock.now
+    let command = try Command.run("/bin/sh", ["-c", "sleep 3 & printf 'finished'"])
+    #expect(command.output == "finished")
+    #expect(ContinuousClock.now - start < .seconds(2))
+    let timedOut = try Command.run("/bin/sh", ["-c", "sleep 5"], timeout: .milliseconds(100))
+    #expect(timedOut.disposition == .timedOut)
+    #expect(timedOut.status != 0)
+}
+
+@Test func weekdaysAndLateCalendarPolicy() throws {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = try #require(TimeZone(secondsFromGMT: 0))
+    var schedule = Schedule()
+    schedule.enabled = true
+    schedule.frequency = .weekdays
+    schedule.hour = 9
+    schedule.skipLateCalendarRuns = true
+    let parser = ISO8601DateFormatter()
+    let saturday = try #require(parser.date(from: "2026-12-19T10:00:00Z"))
+    let monday = try #require(parser.date(from: "2026-12-21T09:00:00Z"))
+    #expect(schedule.nextDate(after: saturday, calendar: calendar) == monday)
+    #expect(!schedule.isLate(at: monday.addingTimeInterval(60), calendar: calendar))
+    #expect(schedule.isLate(at: monday.addingTimeInterval(360), calendar: calendar))
+    #expect((schedule.calendarArgument as? [[String: Int]])?.compactMap { $0["Weekday"] } == [1, 2, 3, 4, 5])
+}
+
+private extension Fixtures {
+    func writeJob(_ job: Job) throws {
+        let directory = try makeFolder("Data/Jobs/\(job.id)")
+        try JSONEncoder().encode(job).write(to: directory.appending(path: "job.json"), options: .atomic)
+    }
+}
+
+@Test func nextRunReconcilesInterruptedHistoryBeforeStarting() throws {
+    let fixtures = try Fixtures()
+    defer { fixtures.remove() }
+    var job = Job(kind: .script)
+    job.script.source = "exit 0"
+    try fixtures.writeJob(job)
+    let abandoned = RunRecord(trigger: .manual)
+    try fixtures.store.setActiveRun(abandoned.id, jobID: job.id)
+    try fixtures.store.writeRun(abandoned, jobID: job.id)
+
+    let next = try JobRunner(store: fixtures.store).run(job.id, trigger: .manual)
+    #expect(next?.exitCode == 0)
+    #expect(try fixtures.store.loadRun(abandoned.id, jobID: job.id).disposition == .interrupted)
+    #expect(try fixtures.store.activeRunID(job.id) == nil)
+}
+
+@Test func cancellingRunningCommandCapturesPriorOutput() async throws {
+    let (updates, output) = AsyncStream<String>.makeStream()
+    let task = Task.detached {
+        defer { output.finish() }
+        return try Command.run("/bin/sh", ["-c", "printf 'started'; sleep 3"], cancellable: true,
+                               onOutput: { output.yield($0) })
+    }
+    for await update in updates {
+        if update == "started" {
+            task.cancel()
+            break
+        }
+    }
+    let result = try await task.value
+    #expect(result.disposition == .cancelled)
+    #expect(result.output == "started")
+}

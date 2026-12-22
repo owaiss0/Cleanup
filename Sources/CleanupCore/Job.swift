@@ -9,7 +9,7 @@ public enum JobKind: String, Codable, CaseIterable, Identifiable, Sendable {
 }
 
 public enum Frequency: String, Codable, CaseIterable, Identifiable, Sendable {
-    case manual, daily, weekly
+    case manual, daily, weekly, weekdays, interval
 
     public var id: String { rawValue }
     public var title: String {
@@ -17,6 +17,8 @@ public enum Frequency: String, Codable, CaseIterable, Identifiable, Sendable {
         case .manual: "Manual only"
         case .daily: "Daily"
         case .weekly: "Weekly"
+        case .weekdays: "Weekdays"
+        case .interval: "Every N minutes"
         }
     }
 }
@@ -34,6 +36,9 @@ public struct Schedule: Codable, Equatable, Sendable {
     public var hour = 21
     public var minute = 0
     public var weekday = 1
+    public var intervalMinutes: Int?
+    public var skipLateCalendarRuns: Bool?
+    public var waitWhenBusy: Bool?
 
     public var isActive: Bool { enabled && frequency != .manual }
 
@@ -43,11 +48,38 @@ public struct Schedule: Codable, Equatable, Sendable {
         return interval
     }
 
+    var calendarArgument: Any {
+        if frequency == .weekdays {
+            return (1...5).map { ["Hour": hour, "Minute": minute, "Weekday": $0] }
+        }
+        return launchCalendar
+    }
+
+    public var repeatMinutes: Int { intervalMinutes ?? 60 }
+
     public func nextDate(after date: Date = .now, calendar: Calendar = .current) -> Date? {
-        guard isActive else { return nil }
-        var components = DateComponents(hour: hour, minute: minute, second: 0)
-        if frequency == .weekly { components.weekday = weekday }
-        return calendar.nextDate(after: date, matching: components, matchingPolicy: .nextTime)
+        guard isActive, frequency != .interval else { return nil }
+        return calendarDates(from: date, direction: .forward, calendar: calendar).min()
+    }
+
+    func isLate(at date: Date, calendar: Calendar = .current) -> Bool {
+        guard skipLateCalendarRuns == true, frequency != .interval,
+              let slot = calendarDates(from: date.addingTimeInterval(1), direction: .backward,
+                                       calendar: calendar).max() else { return false }
+        return date.timeIntervalSince(slot) > 5 * 60
+    }
+
+    private func calendarDates(from date: Date, direction: Calendar.SearchDirection, calendar: Calendar) -> [Date] {
+        let days: [Int?]
+        switch frequency {
+        case .weekly: days = [weekday]
+        case .weekdays: days = [2, 3, 4, 5, 6]
+        default: days = [nil]
+        }
+        return days.compactMap { day in
+            calendar.nextDate(after: date, matching: DateComponents(hour: hour, minute: minute, second: 0, weekday: day),
+                              matchingPolicy: .nextTime, direction: direction)
+        }
     }
 }
 
@@ -64,12 +96,68 @@ public struct CleanupOptions: Codable, Equatable, Sendable {
     public var outFolders: [String] = []
     public var includeNodeModules = true
     public var minimumAgeDays = 7
+    public var presets: Set<CleanupPreset>?
+}
+
+public enum CleanupPreset: String, Codable, CaseIterable, Identifiable, Sendable {
+    case next = ".next"
+    case dist
+    case python = "__pycache__"
+    case rust = "target"
+
+    public var id: String { rawValue }
+    public var title: String {
+        switch self {
+        case .next: "Next.js builds (.next)"
+        case .dist: "JavaScript build output (dist)"
+        case .python: "Python bytecode (__pycache__)"
+        case .rust: "Cargo builds (target)"
+        }
+    }
 }
 
 public struct ScriptOptions: Codable, Equatable, Sendable {
     public var shell: Shell = .zsh
     public var source = ""
     public var workingDirectory = ""
+    public var timeoutMinutes: Int?
+    public var environment: [String: String]?
+
+    public var shebangShell: Shell? { shebang?.shell }
+
+    private var shebang: (shell: Shell?, arguments: [String])? {
+        guard let line = source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).first,
+              line.hasPrefix("#!") else { return nil }
+        var tokens = line.dropFirst(2).split(whereSeparator: \.isWhitespace).map(String.init)
+        if tokens.first.map({ URL(fileURLWithPath: $0).lastPathComponent }) == "env" {
+            tokens.removeFirst()
+            if tokens.first == "-S" { tokens.removeFirst() }
+        }
+        let interpreter = tokens.first.flatMap { Shell(rawValue: URL(fileURLWithPath: $0).lastPathComponent) }
+        return (interpreter, Array(tokens.dropFirst()))
+    }
+
+    func interpreterArguments() throws -> [String] {
+        guard let shebang else { return [] }
+        guard let interpreter = shebang.shell else {
+            throw CleanupError.message("Choose a Bash, Zsh, or POSIX shell script, or remove its unsupported shebang.")
+        }
+        guard interpreter == shell else { return [] }
+        var arguments = shebang.arguments[...]
+        while let argument = arguments.popFirst() {
+            if argument == "-o" || argument == "+o" {
+                if let option = arguments.popFirst(),
+                   !option.isEmpty, option.allSatisfy({ $0.isASCII && ($0.isLetter || $0 == "_") }) { continue }
+            } else if ["--noprofile", "--norc", "--posix", "--no-rcs", "--no-globalrcs"].contains(argument) {
+                continue
+            } else if argument.count > 1, argument.first == "-" || argument.first == "+",
+                      argument.dropFirst().allSatisfy({ "aBCEefhkmnPptuvx".contains($0) }) {
+                continue
+            }
+            throw CleanupError.message("Unsupported option in the shell script’s shebang. Set shell options in the script body.")
+        }
+        return shebang.arguments
+    }
 }
 
 public struct Job: Identifiable, Codable, Equatable, Sendable {
@@ -132,7 +220,7 @@ public struct Job: Identifiable, Codable, Equatable, Sendable {
             throw CleanupError.message("Give this job a name.")
         }
         guard (0...23).contains(schedule.hour), (0...59).contains(schedule.minute),
-              (1...7).contains(schedule.weekday) else {
+              (1...7).contains(schedule.weekday), (1...1440).contains(schedule.repeatMinutes) else {
             throw CleanupError.message("Choose a valid schedule time.")
         }
         switch kind {
@@ -145,6 +233,17 @@ public struct Job: Identifiable, Codable, Equatable, Sendable {
             guard script.workingDirectory.isEmpty || script.workingDirectory.hasPrefix("/") else {
                 throw CleanupError.message("Choose an absolute working directory for the script.")
             }
+            if let minutes = script.timeoutMinutes, !(1...1440).contains(minutes) {
+                throw CleanupError.message("Set the script timeout to between 1 and 1440 minutes.")
+            }
+            for (key, value) in script.environment ?? [:] {
+                guard let first = key.first, first.isASCII, first.isLetter || first == "_",
+                      key.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }),
+                      !value.contains("\0") else {
+                    throw CleanupError.message("Use shell variable names and text values for the script’s environment.")
+                }
+            }
+            _ = try script.interpreterArguments()
         }
     }
 }
@@ -179,8 +278,20 @@ public struct RunRecord: Identifiable, Codable, Sendable {
     public var output = ""
     public var preview: ScheduledPreview?
     public var trashedFolders: [TrashedFolder]?
+    public var disposition: RunDisposition?
+    var pendingTrashMove: TrashMove?
+
+    public var pendingTrashFolder: TrashedFolder? { pendingTrashMove?.record(in: nil) }
+    public var canDelete: Bool {
+        finished != nil && pendingTrashMove == nil
+            && trashedFolders?.contains(where: { $0.restoredAt == nil }) != true
+    }
 
     public init(trigger: RunTrigger) { self.trigger = trigger }
+}
+
+public enum RunDisposition: String, Codable, Sendable {
+    case skipped, interrupted, cancelled, timedOut
 }
 
 public struct ScheduledPreview: Codable, Sendable {

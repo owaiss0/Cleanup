@@ -15,7 +15,7 @@ private func isInside(_ path: String, _ directory: String) -> Bool {
 extension CleanupOptions {
     func validate() throws {
         guard !roots.isEmpty else { throw CleanupError.message("Add a project folder to scan.") }
-        guard includeNodeModules || !outFolders.isEmpty else {
+        guard hasTargets else {
             throw CleanupError.message("Choose at least one cleanup target.")
         }
         guard (0...3650).contains(minimumAgeDays),
@@ -32,6 +32,8 @@ extension CleanupOptions {
             }
         }
     }
+
+    public var hasTargets: Bool { includeNodeModules || !outFolders.isEmpty || presets?.isEmpty == false }
 }
 
 public struct Candidate: Identifiable, Codable, Sendable {
@@ -40,6 +42,12 @@ public struct Candidate: Identifiable, Codable, Sendable {
     public let size: Int64
     public let modified: Date
     fileprivate let identity: FolderIdentity
+    fileprivate let treeStamp: TreeStamp?
+}
+
+private struct TreeStamp: Codable, Equatable, Sendable {
+    var latestChange: Date
+    var entries: Int
 }
 
 public struct ScanResult: Codable, Sendable {
@@ -48,6 +56,7 @@ public struct ScanResult: Codable, Sendable {
     public var isIncomplete = false
 
     public var estimatedBytes: Int64 { candidates.reduce(0) { $0 + $1.size } }
+    public var supportsCleanup: Bool { candidates.allSatisfy { $0.treeStamp != nil } }
 }
 
 public struct Scanner: Sendable {
@@ -62,12 +71,13 @@ public struct Scanner: Sendable {
         var visited: Set<String> = []
         let cutoff = Date.now.addingTimeInterval(-Double(options.minimumAgeDays) * 86_400)
         let roots = options.roots.filter { root in
+            guard !options.exclusions.contains(where: { isInside(root, $0) }) else { return false }
             guard (try? directoryInfo(root)) != nil else {
                 result.notes.append("Project folder unavailable: \(root)")
                 result.isIncomplete = true
                 return false
             }
-            return !options.exclusions.contains { isInside(root, $0) }
+            return true
         }
 
         func consider(_ path: String) {
@@ -77,8 +87,9 @@ public struct Scanner: Sendable {
                 let modified = modificationDate(info)
                 guard options.minimumAgeDays == 0 || modified <= cutoff else { return }
                 try verifyTarget(path, options: options)
-                let candidate = Candidate(path: path, size: measureSize ? folderSize(path) : 0,
-                                          modified: modified, identity: FolderIdentity(info))
+                let details = try inspectTree(path, root: info, measureSize: measureSize)
+                let candidate = Candidate(path: path, size: details.size, modified: modified,
+                                          identity: FolderIdentity(info), treeStamp: details.stamp)
                 result.candidates.append(candidate)
             } catch CleanupError.message(let message) {
                 result.notes.append("Skipped \(path): \(message)")
@@ -88,11 +99,11 @@ public struct Scanner: Sendable {
             }
         }
 
-        if options.includeNodeModules {
+        if options.includeNodeModules || options.presets?.isEmpty == false {
             for root in roots {
                 guard let entries = fileManager.enumerator(
                     at: URL(fileURLWithPath: root), includingPropertiesForKeys: Array(directoryKeys),
-                    options: [.skipsHiddenFiles, .skipsPackageDescendants],
+                    options: [.skipsPackageDescendants],
                     errorHandler: { url, error in
                         result.notes.append("Couldn’t read \(url.path): \(error.localizedDescription)")
                         result.isIncomplete = true
@@ -104,13 +115,28 @@ public struct Scanner: Sendable {
                     continue
                 }
                 for case let url as URL in entries {
-                    guard let values = try? url.resourceValues(forKeys: directoryKeys),
-                          values.isDirectory == true, values.isSymbolicLink != true else { continue }
+                    let values: URLResourceValues
+                    do {
+                        values = try url.resourceValues(forKeys: directoryKeys)
+                    } catch {
+                        entries.skipDescendants()
+                        result.notes.append("Couldn’t read \(url.path): \(error.localizedDescription)")
+                        result.isIncomplete = true
+                        continue
+                    }
+                    guard values.isDirectory == true, values.isSymbolicLink != true else { continue }
                     if options.exclusions.contains(where: { isInside(url.path, $0) }) {
+                        entries.skipDescendants()
+                    } else if url.lastPathComponent.hasPrefix(".") && url.lastPathComponent != ".next" {
                         entries.skipDescendants()
                     } else if url.lastPathComponent == "node_modules" {
                         entries.skipDescendants()
-                        if hasPackageManifest(at: url.path) { consider(url.path) }
+                        if options.includeNodeModules && hasPackageManifest(at: url.path) { consider(url.path) }
+                    } else if isPresetTarget(url.path, options: options) {
+                        entries.skipDescendants()
+                        consider(url.path)
+                    } else if url.lastPathComponent == ".next" {
+                        entries.skipDescendants()
                     }
                 }
             }
@@ -133,7 +159,8 @@ public struct Scanner: Sendable {
     }
 
     @discardableResult
-    func moveToTrash(_ candidate: Candidate, options: CleanupOptions) throws -> TrashedFolder? {
+    func moveToTrash(_ candidate: Candidate, options: CleanupOptions,
+                     beforeMove: (TrashMove) throws -> Void = { _ in }) throws -> TrashedFolder? {
         let info = try directoryInfo(candidate.path)
         guard FolderIdentity(info) == candidate.identity else {
             throw CleanupError.message("The folder changed since the scan. Preview the job again.")
@@ -147,14 +174,21 @@ public struct Scanner: Sendable {
             throw CleanupError.message("The folder was modified after the scan.")
         }
         try verifyTarget(candidate.path, options: options)
+        let stamp = try inspectTree(candidate.path, root: info, measureSize: false).stamp
+        guard stamp == candidate.treeStamp else {
+            throw CleanupError.message("The folder contents changed or the preview predates content checks. Preview the job again.")
+        }
         let source = URL(fileURLWithPath: candidate.path)
         let parent = source.deletingLastPathComponent()
         let parentIdentity = try FolderIdentity(directoryInfo(parent.path))
+        let trash = try? fileManager.url(for: .trashDirectory, in: .userDomainMask, appropriateFor: source, create: false)
+        let move = TrashMove(originalPath: source.path, identity: candidate.identity, originalParent: parentIdentity,
+                             trashDirectory: trash.map { canonicalPath($0.path) })
+        try beforeMove(move)
         var destination: NSURL?
         try fileManager.trashItem(at: source, resultingItemURL: &destination)
-        guard let destination = destination as URL? else { return nil }
-        return TrashedFolder(originalPath: source.path, trashPath: destination.path, identity: candidate.identity,
-                             originalParent: parentIdentity)
+        guard let destination = destination as URL? else { return move.locate() }
+        return move.record(in: canonicalPath(destination.path))
     }
 
     private func modificationDate(_ information: stat) -> Date {
@@ -169,7 +203,7 @@ public struct Scanner: Sendable {
         }
         let name = URL(fileURLWithPath: path).lastPathComponent
         let isNodeModules = name == "node_modules" && options.includeNodeModules && hasPackageManifest(at: path)
-        guard isNodeModules || options.outFolders.contains(path) else {
+        guard isNodeModules || options.outFolders.contains(path) || isPresetTarget(path, options: options) else {
             throw CleanupError.message("The folder is no longer a configured cleanup target.")
         }
         try verifyNoTrackedFiles(path)
@@ -194,6 +228,27 @@ public struct Scanner: Sendable {
         return lstat(manifest.path, &info) == 0 && info.st_mode & S_IFMT == S_IFREG
     }
 
+    private func isPresetTarget(_ path: String, options: CleanupOptions) -> Bool {
+        let url = URL(fileURLWithPath: path)
+        guard let preset = CleanupPreset(rawValue: url.lastPathComponent), options.presets?.contains(preset) == true else {
+            return false
+        }
+        let parent = url.deletingLastPathComponent()
+        switch preset {
+        case .next, .dist: return hasPackageManifest(at: path)
+        case .rust: return fileManager.fileExists(atPath: parent.appending(path: "Cargo.toml").path)
+        case .python:
+            // This name is reserved for generated bytecode. Verify contents before using the preset.
+            guard let entries = try? fileManager.contentsOfDirectory(atPath: path), !entries.isEmpty else { return false }
+            return entries.allSatisfy { name in
+                name.hasSuffix(".pyc") && (try? url.appending(path: name)
+                    .resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])).map {
+                        $0.isRegularFile == true && $0.isSymbolicLink != true
+                    } == true
+            }
+        }
+    }
+
     private func verifyNoTrackedFiles(_ path: String) throws {
         let url = URL(fileURLWithPath: path)
         if fileManager.fileExists(atPath: url.appending(path: ".git").path) {
@@ -201,29 +256,50 @@ public struct Scanner: Sendable {
         }
         let parent = url.deletingLastPathComponent()
         var ancestor = parent
-        while !fileManager.fileExists(atPath: ancestor.appending(path: ".git").path) {
-            if ancestor.path == "/" { return }
+        while ancestor.path != "/" && !fileManager.fileExists(atPath: ancestor.appending(path: ".git").path) {
             ancestor.deleteLastPathComponent()
         }
 
-        var environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("GIT_") }
-        environment["GIT_OPTIONAL_LOCKS"] = "0"
-        let result = try Command.run("/usr/bin/git", ["--literal-pathspecs", "-C", parent.path,
-                                                      "ls-files", "--cached", "-z", "--", url.lastPathComponent],
-                                     environment: environment, limit: 1024)
-        guard result.status == 0 else { throw CleanupError.scanFailure("Couldn’t verify the Git index.") }
-        guard result.output.isEmpty else { throw CleanupError.message("This folder contains files tracked by Git.") }
+        if fileManager.fileExists(atPath: ancestor.appending(path: ".git").path) {
+            var environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("GIT_") }
+            environment["GIT_OPTIONAL_LOCKS"] = "0"
+            let result = try Command.run("/usr/bin/git", ["--literal-pathspecs", "-C", parent.path,
+                                                          "ls-files", "--cached", "-z", "--", url.lastPathComponent],
+                                         environment: environment, limit: 1024)
+            guard result.status == 0 else { throw CleanupError.scanFailure("Couldn’t verify the Git index.") }
+            guard result.output.isEmpty else { throw CleanupError.message("This folder contains files tracked by Git.") }
+        }
     }
 
-    private func folderSize(_ path: String) -> Int64 {
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .totalFileAllocatedSizeKey, .fileSizeKey]
-        guard let entries = fileManager.enumerator(at: URL(fileURLWithPath: path), includingPropertiesForKeys: Array(keys)) else {
-            return 0
+    private func inspectTree(_ path: String, root: stat, measureSize: Bool) throws -> (stamp: TreeStamp, size: Int64) {
+        func changeDate(_ info: stat) -> Date {
+            Date(timeIntervalSince1970: Double(info.st_ctimespec.tv_sec) + Double(info.st_ctimespec.tv_nsec) / 1_000_000_000)
         }
-        return entries.reduce(into: Int64(0)) { size, entry in
-            guard let url = entry as? URL, let values = try? url.resourceValues(forKeys: keys),
-                  values.isRegularFile == true, values.isSymbolicLink != true else { return }
-            size += Int64(values.totalFileAllocatedSize ?? values.fileSize ?? 0)
+        let url = URL(fileURLWithPath: path)
+        var stamp = TreeStamp(latestChange: changeDate(root), entries: 0)
+        var size: Int64 = 0
+        var readError: Error?
+        guard let entries = fileManager.enumerator(at: url, includingPropertiesForKeys: nil, errorHandler: { _, error in
+            readError = error
+            return false
+        }) else {
+            throw CleanupError.scanFailure("Couldn’t check for nested Git repositories.")
         }
+        for case let entry as URL in entries {
+            if entry.lastPathComponent.lowercased() == ".git" {
+                throw CleanupError.message("This folder contains a nested Git repository.")
+            }
+            var info = stat()
+            guard lstat(entry.path, &info) == 0 else {
+                throw CleanupError.scanFailure("Couldn’t verify \(entry.path).")
+            }
+            stamp.entries += 1
+            stamp.latestChange = max(stamp.latestChange, changeDate(info))
+            if measureSize && info.st_mode & S_IFMT == S_IFREG {
+                size += info.st_blocks * 512
+            }
+        }
+        if let readError { throw CleanupError.scanFailure(readError.localizedDescription) }
+        return (stamp, size)
     }
 }

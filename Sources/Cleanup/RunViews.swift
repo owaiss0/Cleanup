@@ -6,6 +6,8 @@ struct PreviewView: View {
     let onClose: () -> Void
     let onMove: (ScanResult) -> Void
     @ViewState private var selection: Set<String>
+    @ViewState private var query = ""
+    @ViewState private var sortBySize = false
 
     init(result: ScanResult, onClose: @escaping () -> Void, onMove: @escaping (ScanResult) -> Void) {
         self.result = result
@@ -15,6 +17,11 @@ struct PreviewView: View {
     }
 
     private var selected: [Candidate] { result.candidates.filter { selection.contains($0.id) } }
+    private var visible: [Candidate] {
+        let matches = result.candidates.filter { query.isEmpty || $0.path.localizedCaseInsensitiveContains(query) }
+        if sortBySize { return matches.sorted { $0.size == $1.size ? $0.path < $1.path : $0.size > $1.size } }
+        return matches
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -27,15 +34,31 @@ struct PreviewView: View {
             }
             .padding(20)
             Divider()
+            if !result.candidates.isEmpty {
+                HStack(spacing: 12) {
+                    TextField("Filter paths", text: $query)
+                        .accessibilityLabel("Filter preview paths")
+                    Toggle("Largest first", isOn: $sortBySize)
+                    Button("Select All") { selection.formUnion(visible.map(\.id)) }
+                        .disabled(visible.isEmpty)
+                        .help("Select all visible folders")
+                    Button("Deselect All") { selection.subtract(visible.map(\.id)) }
+                        .disabled(visible.isEmpty)
+                        .help("Deselect all visible folders")
+                }
+                .controlSize(.small)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+            }
             if result.candidates.isEmpty && result.notes.isEmpty {
                 ContentUnavailableView("No Matching Folders", systemImage: "checkmark.circle",
                                        description: Text("The selected folders have nothing that matches these rules."))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List {
-                    if !result.candidates.isEmpty {
+                    if !visible.isEmpty {
                         Section("Matching folders") {
-                            ForEach(result.candidates) { item in
+                            ForEach(visible) { item in
                                 Toggle(isOn: Binding(get: { selection.contains(item.id) }, set: { enabled in
                                     if enabled { selection.insert(item.id) } else { selection.remove(item.id) }
                                 })) {
@@ -53,6 +76,8 @@ struct PreviewView: View {
                                 .toggleStyle(.checkbox)
                             }
                         }
+                    } else if !query.isEmpty {
+                        Text("No matching paths").foregroundStyle(.secondary)
                     }
                     if !result.notes.isEmpty {
                         Section("Scan Notes") {
@@ -93,6 +118,15 @@ struct HistoryView: View {
     @Binding var selection: UUID?
     let onReview: (ScheduledPreview) -> Void
     let onRestore: (UUID, UUID) -> Void
+    var allowReview = true
+    @ViewState private var query = ""
+
+    private var visible: [RunRecord] {
+        records.filter {
+            query.isEmpty || $0.summary.localizedCaseInsensitiveContains(query)
+                || $0.trigger.title.localizedCaseInsensitiveContains(query)
+        }
+    }
 
     var body: some View {
         if records.isEmpty {
@@ -101,17 +135,22 @@ struct HistoryView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             HSplitView {
-                List(records, selection: $selection) { record in
-                    VStack(alignment: .leading, spacing: 5) {
-                        Label(record.summary, systemImage: statusIcon(record))
-                            .font(.callout.weight(.semibold))
-                        Text(record.started.formatted(date: .abbreviated, time: .shortened))
-                            .font(.caption).foregroundStyle(.secondary)
+                VStack(spacing: 0) {
+                    TextField("Filter runs", text: $query)
+                        .accessibilityLabel("Filter run history")
+                        .padding(10)
+                    List(visible, selection: $selection) { record in
+                        VStack(alignment: .leading, spacing: 5) {
+                            Label(record.summary, systemImage: statusIcon(record))
+                                .font(.callout.weight(.semibold))
+                            Text(record.started.formatted(date: .abbreviated, time: .shortened))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 4)
+                        .tag(record.id)
                     }
-                    .padding(.vertical, 4)
-                    .tag(record.id)
+                    .listStyle(.inset)
                 }
-                .listStyle(.inset)
                 .frame(minWidth: 190, idealWidth: 230, maxWidth: 270)
                 if let run = records.first(where: { $0.id == selection }) {
                     runDetails(run)
@@ -121,6 +160,8 @@ struct HistoryView: View {
     }
 
     private func statusIcon(_ run: RunRecord) -> String {
+        if run.disposition == .skipped { return "arrowshape.turn.up.right" }
+        if run.disposition != nil { return "exclamationmark.circle" }
         guard let code = run.exitCode else { return "clock" }
         if code != 0 { return "exclamationmark.circle" }
         return run.preview == nil ? "checkmark.circle" : "eye"
@@ -141,7 +182,8 @@ struct HistoryView: View {
                     .font(.callout).foregroundStyle(.secondary)
                 }
                 if let preview = run.preview { previewDetails(preview) }
-                if let folders = run.trashedFolders, !folders.isEmpty { restoreDetails(folders, runID: run.id) }
+                let folders = (run.trashedFolders ?? []) + [run.pendingTrashFolder].compactMap { $0 }
+                if !folders.isEmpty { restoreDetails(folders, runID: run.id) }
                 if run.preview == nil || !run.output.isEmpty {
                     outputDetails(run.output, title: run.preview == nil ? "Output" : "Scan Notes")
                 }
@@ -160,8 +202,10 @@ struct HistoryView: View {
             } else {
                 Text("\(result.candidates.count) folders · \(result.estimatedBytes.formatted(.byteCount(style: .file))) estimated")
                     .font(.callout).foregroundStyle(.secondary)
-                Button("Review & Clean…") { onReview(preview) }
-                    .buttonStyle(.borderedProminent)
+                if allowReview {
+                    Button("Review & Clean…") { onReview(preview) }
+                        .buttonStyle(.borderedProminent)
+                }
                 LazyVStack(alignment: .leading, spacing: 9) {
                     ForEach(result.candidates) { candidate in
                         HStack(alignment: .firstTextBaseline) {
@@ -211,6 +255,109 @@ struct HistoryView: View {
                     .foregroundStyle(output.isEmpty ? .secondary : .primary)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+        }
+    }
+}
+
+struct HistoryDeletionView: View {
+    let runs: [RunRecord]
+    let onDelete: ([UUID]) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @ViewState private var count = 1
+    @ViewState private var confirmation = false
+
+    private var eligible: [RunRecord] { runs.reversed().filter(\.canDelete) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Manage History").font(.title2.weight(.semibold))
+            Text("\(runs.count) runs saved for this job.")
+            if eligible.count < runs.count {
+                Text("\(runs.count - eligible.count) runs are protected while unfinished or awaiting Restore.")
+                    .foregroundStyle(.secondary)
+            }
+            if !eligible.isEmpty {
+                HStack {
+                    TextField("Delete oldest runs", value: $count, format: .number)
+                        .frame(width: 205)
+                    Button("All Eligible") { count = eligible.count }
+                }
+                Text("Enter a number from 1 to \(eligible.count).").font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            HStack {
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                if !eligible.isEmpty {
+                    Button("Delete Runs…", role: .destructive) { confirmation = true }
+                        .disabled(!(1...eligible.count).contains(count))
+                }
+            }
+        }
+        .padding(24)
+        .frame(width: 440)
+        .alert("Delete \(count) oldest eligible runs?", isPresented: $confirmation) {
+            Button("Delete Runs", role: .destructive) {
+                let ids = eligible.prefix(max(0, count)).map(\.id)
+                dismiss()
+                onDelete(ids)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The selected History records will be permanently removed.")
+        }
+    }
+}
+
+struct RecoveryView: View {
+    let records: [RunRecord]
+    let folders: (RunRecord) -> [TrashedFolder]
+    let onRestore: (UUID, UUID) -> Void
+    let onRestoreAll: () -> Void
+    let onForget: (UUID, UUID) -> Void
+
+    private var runs: [RunRecord] { records.filter { !folders($0).isEmpty } }
+
+    var body: some View {
+        if runs.isEmpty {
+            ContentUnavailableView("Nothing to Restore", systemImage: "trash",
+                                   description: Text("Folders awaiting Restore for this job appear here."))
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack {
+                    Text("Folders Awaiting Restore").font(.headline)
+                    Spacer()
+                    Button("Restore All", action: onRestoreAll).buttonStyle(.borderedProminent)
+                }
+                .padding(16)
+                List {
+                    ForEach(runs) { run in
+                        Section(run.started.formatted(date: .abbreviated, time: .shortened)) {
+                            ForEach(folders(run)) { folder in
+                                HStack {
+                                    Text(folder.originalPath)
+                                        .truncationMode(.middle).lineLimit(1)
+                                        .help(folder.originalPath)
+                                    Spacer()
+                                    Button(run.pendingTrashFolder?.id == folder.id ? "Locate & Restore…" : "Restore") {
+                                        onRestore(run.id, folder.id)
+                                    }
+                                    Menu {
+                                        Button("Forget Restore Entry…", role: .destructive) {
+                                            onForget(run.id, folder.id)
+                                        }
+                                    } label: {
+                                        Image(systemName: "ellipsis.circle")
+                                    }
+                                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                                    .accessibilityLabel("Restore options")
+                                }
+                            }
+                        }
+                    }
+                }
+                .listStyle(.inset)
             }
         }
     }

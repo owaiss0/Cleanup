@@ -8,6 +8,8 @@ struct JobEditor: View {
     var notificationPermission: NotificationPermission
     let onRequestNotifications: () -> Void
     @ViewState private var importError: String?
+    @ViewState private var environmentKey = ""
+    @ViewState private var environmentValue = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -39,6 +41,20 @@ struct JobEditor: View {
             Card(title: "Cleanup Rules", icon: "slider.horizontal.3") {
                 Toggle(isOn: $job.cleanup.includeNodeModules) {
                     Text("Find node_modules beside a package.json")
+                }
+                DisclosureGroup("Generated Folder Presets") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(CleanupPreset.allCases) { preset in
+                            Toggle(preset.title, isOn: Binding(get: {
+                                job.cleanup.presets?.contains(preset) == true
+                            }, set: { enabled in
+                                var presets = job.cleanup.presets ?? []
+                                if enabled { presets.insert(preset) } else { presets.remove(preset) }
+                                job.cleanup.presets = presets.isEmpty ? nil : presets
+                            }))
+                        }
+                    }
+                    .padding(.top, 8)
                 }
                 Divider()
                 VStack(alignment: .leading, spacing: 9) {
@@ -121,7 +137,65 @@ struct JobEditor: View {
                     }
                 }
             }
+            Divider()
+            Toggle("Stop after a time limit", isOn: Binding(get: { job.script.timeoutMinutes != nil }, set: {
+                job.script.timeoutMinutes = $0 ? 30 : nil
+            }))
+            if job.script.timeoutMinutes != nil {
+                Stepper(value: Binding(get: { job.script.timeoutMinutes ?? 30 }, set: {
+                    job.script.timeoutMinutes = $0
+                }), in: 1...1440) {
+                    Text("\(job.script.timeoutMinutes ?? 30) minutes")
+                }
+            }
+            environmentSettings
         }
+    }
+
+    private var environmentSettings: some View {
+        DisclosureGroup("Environment Variables") {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Saved and exported with this job as text.")
+                    .font(.callout).foregroundStyle(.secondary)
+                ForEach((job.script.environment ?? [:]).keys.sorted(), id: \.self) { key in
+                    HStack {
+                        Text(key).font(.system(.callout, design: .monospaced))
+                            .frame(minWidth: 130, alignment: .leading)
+                        TextField("Value", text: Binding(get: { job.script.environment?[key] ?? "" }, set: {
+                            job.script.environment?[key] = $0
+                        }))
+                        .accessibilityLabel("Value for \(key)")
+                        Button {
+                            job.script.environment?.removeValue(forKey: key)
+                            if job.script.environment?.isEmpty == true { job.script.environment = nil }
+                        } label: {
+                            Image(systemName: "minus.circle")
+                        }
+                        .accessibilityLabel("Remove \(key)")
+                    }
+                }
+                HStack {
+                    TextField("NAME", text: $environmentKey)
+                        .font(.system(.callout, design: .monospaced))
+                        .frame(minWidth: 130)
+                    TextField("Value", text: $environmentValue)
+                    Button("Add") {
+                        var environment = job.script.environment ?? [:]
+                        environment[environmentKey] = environmentValue
+                        job.script.environment = environment
+                        environmentKey = ""
+                        environmentValue = ""
+                    }
+                    .disabled(!validEnvironmentKey || job.script.environment?[environmentKey] != nil)
+                }
+            }
+            .padding(.top, 8)
+        }
+    }
+
+    private var validEnvironmentKey: Bool {
+        guard let first = environmentKey.first, first.isASCII, first.isLetter || first == "_" else { return false }
+        return environmentKey.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }
     }
 
     private var scheduleSettings: some View {
@@ -141,18 +215,32 @@ struct JobEditor: View {
                 }
             }
             if job.schedule.frequency != .manual {
-                HStack(spacing: 18) {
-                    if job.schedule.frequency == .weekly {
-                        Picker("Day", selection: $job.schedule.weekday) {
-                            ForEach(Array(Calendar.current.weekdaySymbols.enumerated()), id: \.offset) { offset, name in
-                                Text(name).tag(offset + 1)
-                            }
-                        }
-                        .fixedSize()
+                if job.schedule.frequency == .interval {
+                    Stepper(value: Binding(get: { job.schedule.repeatMinutes }, set: {
+                        job.schedule.intervalMinutes = $0
+                    }), in: 1...1440) {
+                        Text("Every \(job.schedule.repeatMinutes) minutes")
                     }
-                    DatePicker("Time", selection: time, displayedComponents: .hourAndMinute)
-                        .fixedSize()
+                } else {
+                    HStack(spacing: 18) {
+                        if job.schedule.frequency == .weekly {
+                            Picker("Day", selection: $job.schedule.weekday) {
+                                ForEach(Array(Calendar.current.weekdaySymbols.enumerated()), id: \.offset) { offset, name in
+                                    Text(name).tag(offset + 1)
+                                }
+                            }
+                            .fixedSize()
+                        }
+                        DatePicker("Time", selection: time, displayedComponents: .hourAndMinute)
+                            .fixedSize()
+                    }
+                    Toggle("Skip calendar runs more than 5 minutes late", isOn: Binding(get: {
+                        job.schedule.skipLateCalendarRuns == true
+                    }, set: { job.schedule.skipLateCalendarRuns = $0 }))
                 }
+                Toggle("Wait up to a minute if the job is busy", isOn: Binding(get: {
+                    job.schedule.waitWhenBusy == true
+                }, set: { job.schedule.waitWhenBusy = $0 }))
                 if job.kind == .cleanup {
                     Picker("Scheduled action", selection: $job.scheduledCleanupMode) {
                         ForEach(ScheduledCleanupMode.allCases) { mode in Text(mode.title).tag(mode) }
@@ -160,6 +248,9 @@ struct JobEditor: View {
                     .fixedSize()
                     if job.scheduledCleanupMode == .preview {
                         Text("Each run saves matching paths and estimated sizes to History for review.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    } else {
+                        Text("If a project folder is unavailable or the scan is incomplete, the scheduled cleanup is skipped.")
                             .font(.callout).foregroundStyle(.secondary)
                     }
                 }
@@ -272,14 +363,7 @@ struct JobEditor: View {
         do {
             let source = try String(contentsOf: url, encoding: .utf8)
             job.script.source = source
-            if let shebang = source.split(separator: "\n").first, shebang.hasPrefix("#!"),
-               let shell = Shell.allCases.first(where: { shell in
-                   shebang.split(whereSeparator: { $0.isWhitespace }).contains {
-                       $0 == Substring(shell.rawValue) || $0.hasSuffix("/\(shell.rawValue)")
-                   }
-               }) {
-                job.script.shell = shell
-            }
+            if let shell = job.script.shebangShell { job.script.shell = shell }
         } catch {
             importError = error.localizedDescription
         }
