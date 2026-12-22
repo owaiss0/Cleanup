@@ -16,9 +16,9 @@ struct JobEditor: View {
             HStack(spacing: 12) {
                 Text("Name").font(.callout.weight(.medium))
                 TextField("Job name", text: $job.name)
-                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityLabel("Job name")
             }
-            .padding(.horizontal, 2)
             if job.kind == .cleanup { folderSettings } else { scriptSettings }
             scheduleSettings
             notificationSettings
@@ -43,23 +43,24 @@ struct JobEditor: View {
                     Text("Find node_modules beside a package.json")
                 }
                 DisclosureGroup("Generated Folder Presets") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(CleanupPreset.allCases) { preset in
-                            Toggle(preset.title, isOn: Binding(get: {
-                                job.cleanup.presets?.contains(preset) == true
-                            }, set: { enabled in
-                                var presets = job.cleanup.presets ?? []
-                                if enabled { presets.insert(preset) } else { presets.remove(preset) }
-                                job.cleanup.presets = presets.isEmpty ? nil : presets
-                            }))
-                        }
-                    }
+                    CleanupPresetChoices(presets: Binding(get: { job.cleanup.presets ?? [] }, set: {
+                        job.cleanup.presets = $0.isEmpty ? nil : $0
+                    }))
                     .padding(.top, 8)
                 }
                 Divider()
                 VStack(alignment: .leading, spacing: 9) {
                     Text("Output Folders").font(.callout.weight(.semibold))
                     pathRows(paths: $job.cleanup.outFolders, empty: "Choose the exact out folders you want Cleanup to manage.")
+                    if !outsideOutputFolders.isEmpty {
+                        Label("Some output folders are outside the current project folders.", systemImage: "exclamationmark.triangle")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                        Button("Remove Outside Paths") {
+                            let paths = Set(outsideOutputFolders)
+                            job.cleanup.outFolders.removeAll { paths.contains($0) }
+                        }
+                    }
                     Button { addOutputFolders() } label: {
                         Label("Add out Folders…", systemImage: "plus")
                     }
@@ -77,15 +78,11 @@ struct JobEditor: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Minimum Folder Age").font(.callout.weight(.semibold))
-                        Text("Based on the folder’s modification date.")
+                        Text("Measured from the folder’s modification date. Use 0 for any age.")
                             .font(.callout).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Stepper(value: $job.cleanup.minimumAgeDays, in: 0...3650) {
-                        Text(job.cleanup.minimumAgeDays == 0 ? "Any age" : "\(job.cleanup.minimumAgeDays) days")
-                            .monospacedDigit()
-                    }
-                    .fixedSize()
+                    FolderAgeMenu(days: $job.cleanup.minimumAgeDays)
                 }
             }
         }
@@ -111,6 +108,7 @@ struct JobEditor: View {
                 }
                 TextEditor(text: $job.script.source)
                     .font(.system(.body, design: .monospaced))
+                    .autocorrectionDisabled()
                     .scrollContentBackground(.hidden)
                     .padding(7)
                     .frame(minHeight: 190)
@@ -126,6 +124,7 @@ struct JobEditor: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
+                        .help(job.script.workingDirectory.isEmpty ? "Home folder" : job.script.workingDirectory)
                 }
                 Spacer()
                 if !job.script.workingDirectory.isEmpty {
@@ -138,14 +137,15 @@ struct JobEditor: View {
                 }
             }
             Divider()
-            Toggle("Stop after a time limit", isOn: Binding(get: { job.script.timeoutMinutes != nil }, set: {
-                job.script.timeoutMinutes = $0 ? 30 : nil
-            }))
-            if job.script.timeoutMinutes != nil {
-                Stepper(value: Binding(get: { job.script.timeoutMinutes ?? 30 }, set: {
-                    job.script.timeoutMinutes = $0
-                }), in: 1...1440) {
-                    Text("\(job.script.timeoutMinutes ?? 30) minutes")
+            HStack {
+                Toggle("Stop after a time limit", isOn: Binding(get: { job.script.timeoutMinutes != nil }, set: {
+                    job.script.timeoutMinutes = $0 ? 30 : nil
+                }))
+                Spacer(minLength: 8)
+                if job.script.timeoutMinutes != nil {
+                    numberSetting("Script timeout", value: Binding(get: { job.script.timeoutMinutes ?? 30 }, set: {
+                        job.script.timeoutMinutes = $0
+                    }), in: 1...1440, unit: "minutes")
                 }
             }
             environmentSettings
@@ -216,10 +216,11 @@ struct JobEditor: View {
             }
             if job.schedule.frequency != .manual {
                 if job.schedule.frequency == .interval {
-                    Stepper(value: Binding(get: { job.schedule.repeatMinutes }, set: {
-                        job.schedule.intervalMinutes = $0
-                    }), in: 1...1440) {
-                        Text("Every \(job.schedule.repeatMinutes) minutes")
+                    HStack {
+                        Text("Repeat every")
+                        numberSetting("Interval between runs", value: Binding(get: { job.schedule.repeatMinutes }, set: {
+                            job.schedule.intervalMinutes = $0
+                        }), in: 1...1440, unit: "minutes")
                     }
                 } else {
                     HStack(spacing: 18) {
@@ -232,6 +233,8 @@ struct JobEditor: View {
                             .fixedSize()
                         }
                         DatePicker("Time", selection: time, displayedComponents: .hourAndMinute)
+                            .environment(\.calendar, timeCalendar)
+                            .environment(\.timeZone, timeCalendar.timeZone)
                             .fixedSize()
                     }
                     Toggle("Skip calendar runs more than 5 minutes late", isOn: Binding(get: {
@@ -255,8 +258,11 @@ struct JobEditor: View {
                     }
                 }
                 if needsReview {
-                    Label("Preview these folder rules before enabling the schedule.", systemImage: "eye")
-                        .font(.callout).foregroundStyle(.secondary)
+                    Label("Run a complete preview before turning on automatic cleanup.", systemImage: "eye")
+                        .font(.callout)
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Palette.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 7))
                 } else {
                     Text("Runs while you’re logged in, even when Cleanup is closed.")
                         .font(.callout).foregroundStyle(.secondary)
@@ -291,12 +297,35 @@ struct JobEditor: View {
 
     private var time: Binding<Date> {
         Binding(get: {
-            Calendar.current.date(bySettingHour: job.schedule.hour, minute: job.schedule.minute, second: 0, of: .now) ?? .now
+            timeCalendar.date(from: DateComponents(year: 2001, month: 1, day: 1,
+                                                   hour: job.schedule.hour, minute: job.schedule.minute)) ?? .now
         }, set: { value in
-            let calendar = Calendar.current
-            job.schedule.hour = calendar.component(.hour, from: value)
-            job.schedule.minute = calendar.component(.minute, from: value)
+            job.schedule.hour = timeCalendar.component(.hour, from: value)
+            job.schedule.minute = timeCalendar.component(.minute, from: value)
         })
+    }
+
+    private var timeCalendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        return calendar
+    }
+
+    private func numberSetting(_ title: String, value: Binding<Int>, in range: ClosedRange<Int>, unit: String) -> some View {
+        let bounded = Binding(get: { value.wrappedValue }, set: {
+            value.wrappedValue = min(range.upperBound, max(range.lowerBound, $0))
+        })
+        return HStack(spacing: 6) {
+            TextField(title, value: bounded, format: .number.grouping(.never))
+                .multilineTextAlignment(.trailing)
+                .monospacedDigit()
+                .frame(width: 57)
+                .accessibilityLabel(title)
+            Stepper(title, value: bounded, in: range)
+                .labelsHidden()
+            Text(unit).font(.callout).foregroundStyle(.secondary)
+        }
+        .fixedSize()
     }
 
     @ViewBuilder private func pathRows(paths: Binding<[String]>, empty: String) -> some View {
@@ -306,7 +335,7 @@ struct JobEditor: View {
             ForEach(paths.wrappedValue, id: \.self) { path in
                 HStack(spacing: 8) {
                     Image(systemName: "folder").foregroundStyle(.secondary)
-                    Text(path).lineLimit(1).truncationMode(.middle).help(path)
+                    FolderPathLabel(path: path)
                     Spacer(minLength: 0)
                     Button { paths.wrappedValue.removeAll { $0 == path } } label: {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
@@ -323,9 +352,7 @@ struct JobEditor: View {
         let paths = chooseFolders(prompt: "Add out Folders", multiple: true)
         guard !paths.isEmpty else { return }
         let eligible = paths.filter { path in
-            URL(fileURLWithPath: path).lastPathComponent == "out" && job.cleanup.roots.contains { root in
-                path != root && path.hasPrefix(root == "/" ? root : root + "/")
-            }
+            URL(fileURLWithPath: path).lastPathComponent == "out" && isInsideProject(path)
         }
         append(eligible, to: $job.cleanup.outFolders)
         if eligible.count != paths.count {
@@ -333,6 +360,14 @@ struct JobEditor: View {
             alert.messageText = "Choose folders named out"
             alert.informativeText = "Output folders must be inside one of this job’s project folders."
             alert.runModal()
+        }
+    }
+
+    private var outsideOutputFolders: [String] { job.cleanup.outFolders.filter { !isInsideProject($0) } }
+
+    private func isInsideProject(_ path: String) -> Bool {
+        job.cleanup.roots.contains { root in
+            path != root && path.hasPrefix(root == "/" ? root : root + "/")
         }
     }
 

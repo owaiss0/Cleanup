@@ -1,4 +1,4 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en" data-type="software" data-radius="sharp" data-buttons="arrow" data-ground="sand">
 <head>
   <meta charset="utf-8">
@@ -34,13 +34,13 @@
     </div>
   </header>
 
-  <main id="top">
+  <main id="top" tabindex="-1">
     <section class="hero hero--centred" data-enter aria-labelledby="hero-heading">
       <div class="wrap">
         <div class="hero-text">
-          <p class="platform"><span aria-hidden="true"></span> macOS 14+ · Apple silicon and Intel</p>
+          <p class="platform"><span aria-hidden="true"></span> Current source · macOS 26–27 · Apple silicon (M1 or newer)</p>
           <h1 id="hero-heading">Project cleanup<br>for Mac</h1>
-          <p class="hero__lead">Preview and trash generated folders like <code>node_modules</code> and <code>out</code>. Run your own shell scripts and schedule either job from the same app.</p>
+          <p class="hero__lead">Scan for generated folders and developer caches, review what goes to Trash, and schedule cleanup or shell scripts from one Mac app.</p>
           <div class="hero-actions btn-row">
             <a class="button button--primary btn btn--primary" href="https://github.com/owaiss0/Cleanup/releases/latest/download/Cleanup.dmg">Download Cleanup <span aria-hidden="true">↓</span></a>
             <a class="button button--secondary" href="#install">Install instructions</a>
@@ -48,7 +48,7 @@
         </div>
 
         <div class="hero__window" data-visual>
-          <div class="app-frame" aria-label="Interactive Cleanup preview">
+          <div class="app-frame" role="group" aria-label="Interactive Cleanup preview">
             <div class="window-bar">
               <span class="traffic" aria-hidden="true"><i></i><i></i><i></i></span>
               <strong>Cleanup</strong>
@@ -99,8 +99,8 @@
         <div class="feature-grid grid">
           <article class="feature">
             <span class="feature-icon" aria-hidden="true">⌑</span>
-            <h3>Project folders and exclusions</h3>
-            <p>Scan project folders for <code>node_modules</code>, selected <code>out</code> paths, and opt-in build and cache presets. Exclude paths you want to keep and set a minimum folder age.</p>
+            <h3>Quick Scan and tool caches</h3>
+            <p>Scan selected folders or accessible project locations on your Mac. Choose specific developer caches for tools like Bun, npm, Yarn, and Homebrew, and filter by minimum folder age.</p>
           </article>
           <article class="feature">
             <span class="feature-icon" aria-hidden="true">✓</span>
@@ -127,24 +127,40 @@
         <div>
           <h2 id="install-heading">Install Cleanup</h2>
           <ol class="install-steps">
-            <li>Open <strong>Cleanup.dmg</strong>.</li>
+            <li>Download <strong>Cleanup.dmg</strong> and its <a href="https://github.com/owaiss0/Cleanup/releases/latest/download/Cleanup.dmg.sha256">SHA-256 file</a> from the same release.</li>
+            <li>Verify the download with the command shown here, then open <strong>Cleanup.dmg</strong>.</li>
             <li>Drag <strong>Cleanup</strong> into <strong>Applications</strong>.</li>
             <li>Open Cleanup from Applications.</li>
           </ol>
-          <p class="install-note">For an ad hoc-signed download, see <a href="https://support.apple.com/en-us/102445">Apple’s instructions for opening an app you trust</a> if macOS blocks the first launch.</p>
+          <div class="install-note">
+            <h3>If macOS can’t verify Cleanup</h3>
+            <p>The published build is ad hoc signed and hasn’t been notarized. If you trust the download and macOS blocks it after the first launch attempt, open <strong>System Settings → Privacy &amp; Security</strong> and choose <strong>Open Anyway</strong> for Cleanup.</p>
+            <p><a href="https://support.apple.com/en-us/102445">Apple’s guide to opening an app you trust</a></p>
+          </div>
           <a class="text-link" href="https://github.com/owaiss0/Cleanup/releases/latest">View release notes <span aria-hidden="true">↗</span></a>
         </div>
-        <div class="source-build" id="build">
-          <h3>Build from source</h3>
-          <div class="terminal" aria-label="Build commands">
-            <div class="terminal__bar"><span>Terminal</span><button class="copy-button" type="button" hidden>Copy commands</button></div>
-            <pre><code id="build-commands">git clone https://github.com/owaiss0/Cleanup.git
+        <div class="install-tools">
+          <div>
+            <h3>Verify the download</h3>
+            <p>Save both release files in Downloads. A matching disk image reports <code>Cleanup.dmg: OK</code>.</p>
+            <div class="terminal" data-copy-block role="group" aria-label="Checksum command">
+              <div class="terminal__bar"><span>Terminal</span><button class="copy-button" type="button" hidden>Copy checksum command</button></div>
+              <pre><code>cd ~/Downloads &amp;&amp; shasum -a 256 -c Cleanup.dmg.sha256</code></pre>
+              <span class="visually-hidden" role="status"></span>
+            </div>
+          </div>
+          <div class="source-build" id="build">
+            <h3>Build from source</h3>
+            <div class="terminal" data-copy-block role="group" aria-label="Build commands">
+              <div class="terminal__bar"><span>Terminal</span><button class="copy-button" type="button" hidden>Copy build commands</button></div>
+              <pre><code>git clone https://github.com/owaiss0/Cleanup.git
 cd Cleanup
 ./Scripts/build-app.sh
 open build/Cleanup.app</code></pre>
-            <span class="visually-hidden" id="copy-status" role="status"></span>
+              <span class="visually-hidden" role="status"></span>
+            </div>
+            <a class="text-link" href="https://github.com/owaiss0/Cleanup/blob/main/README.md">Read the build guide <span aria-hidden="true">↗</span></a>
           </div>
-          <a class="text-link" href="https://github.com/owaiss0/Cleanup/blob/main/README.md">Read the build guide <span aria-hidden="true">↗</span></a>
         </div>
       </div>
     </section>

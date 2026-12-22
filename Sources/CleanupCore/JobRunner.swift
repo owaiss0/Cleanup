@@ -5,6 +5,18 @@ public struct JobRunner: Sendable {
 
     public init(store: JobStore) { self.store = store }
 
+    public func runQuickCleanup(_ preview: QuickScanPreview, selectedPaths: Set<String>) throws -> RunRecord {
+        let id = JobStore.quickScanHistoryID
+        var approved = preview.result
+        approved.candidates = approved.candidates.filter { selectedPaths.contains($0.path) }
+        guard !approved.candidates.isEmpty else { throw CleanupError.message("Select folders in the preview first.") }
+        return try store.withJobLock(id) {
+            try recordRun(RunRecord(trigger: .manual), jobID: id) { run in
+                try clean(preview.options, preview: approved, run: &run, jobID: id)
+            }
+        }
+    }
+
     public func run(_ id: UUID, trigger: RunTrigger, preview: ScanResult? = nil,
                     expectedJob: Job? = nil, onOutput: (@Sendable (String) -> Void)? = nil) throws -> RunRecord? {
         let requested = Date.now
@@ -41,10 +53,6 @@ public struct JobRunner: Sendable {
         if let expectedJob, job != expectedJob {
             throw CleanupError.message("This job changed after the preview. Preview it again before running it.")
         }
-        if let previous = try store.activeRunID(id) {
-            _ = try recoverRun(previous, jobID: id)
-            try store.setActiveRun(nil, jobID: id)
-        }
         var run = RunRecord(trigger: trigger)
         run.started = requested
         if trigger == .scheduled && job.schedule.isLate(at: requested) {
@@ -56,9 +64,7 @@ public struct JobRunner: Sendable {
             return run
         }
 
-        try store.setActiveRun(run.id, jobID: id)
-        try store.writeRun(run, jobID: id)
-        do {
+        return try recordRun(run, jobID: id) { run in
             try job.validate()
             switch job.kind {
             case .cleanup:
@@ -72,6 +78,25 @@ public struct JobRunner: Sendable {
             case .script:
                 try execute(job, run: &run, onOutput: onOutput)
             }
+        }
+    }
+
+    private func recordRun(_ newRun: RunRecord, jobID: UUID, operation: (inout RunRecord) throws -> Void) throws -> RunRecord {
+        if let previous = try store.activeRunID(jobID) {
+            _ = try recoverRun(previous, jobID: jobID)
+            try store.setActiveRun(nil, jobID: jobID)
+        }
+        var run = newRun
+        try store.setActiveRun(run.id, jobID: jobID)
+        try store.writeRun(run, jobID: jobID)
+        do {
+            try Task.checkCancellation()
+            try operation(&run)
+        } catch is CancellationError {
+            let moved = run.trashedFolders?.count ?? 0
+            run.disposition = .cancelled
+            run.summary = moved == 0 ? "Cancelled" : "Cancelled · \(moved) moved to Trash"
+            run.exitCode = 130
         } catch {
             run.summary = "Job failed"
             let detail = error.localizedDescription
@@ -79,8 +104,8 @@ public struct JobRunner: Sendable {
             run.exitCode = 1
         }
         run.finished = .now
-        try store.writeRun(run, jobID: id)
-        try store.setActiveRun(nil, jobID: id)
+        try store.writeRun(run, jobID: jobID)
+        try store.setActiveRun(nil, jobID: jobID)
         return run
     }
 
@@ -211,9 +236,11 @@ public struct JobRunner: Sendable {
             return
         }
         var lines = result.notes
+        run.output = lines.joined(separator: "\n")
         var moved = 0
         var missed = 0
         for candidate in result.candidates {
+            try Task.checkCancellation()
             // Keep the write error distinct from an error raised by the Trash operation.
             var journalError: Error?
             let snapshot = run
@@ -229,6 +256,8 @@ public struct JobRunner: Sendable {
                     }
                     run.pendingTrashMove = intent
                 }
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
                 if let journalError { throw journalError }
                 reconcileTrashMove(in: &run)

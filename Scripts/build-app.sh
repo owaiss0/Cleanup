@@ -3,10 +3,12 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 configuration="${1:-release}"
-architecture="${2:-native}"
-if [[ ( "$configuration" != release && "$configuration" != debug ) ||
-      ( "$architecture" != native && "$architecture" != universal ) || "$#" -gt 2 ]]; then
-    printf 'Usage: %s [release|debug] [native|universal]\n' "$0" >&2
+if [[ ( "$configuration" != release && "$configuration" != debug ) || "$#" -gt 1 ]]; then
+    printf 'Usage: %s [release|debug]\n' "$0" >&2
+    exit 64
+fi
+if [[ "$(uname -m)" != arm64 ]]; then
+    printf 'Build Cleanup from a native Apple silicon terminal.\n' >&2
     exit 64
 fi
 
@@ -18,36 +20,15 @@ contents="$app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources" "$staging/Cleanup.iconset"
 cp Scripts/Info.plist "$contents/Info.plist"
 
-build_executables() {
-    local destination="$1"
-    shift
-    local bin_path
-    swift build -c "$configuration" "$@"
-    bin_path="$(swift build -c "$configuration" "$@" --show-bin-path)"
-    install -m 755 "$bin_path/Cleanup" "$bin_path/CleanupRunner" "$destination"
-}
-
-if [[ "$architecture" == universal ]]; then
-    native_arch="$(uname -m)"
-    minimum_os="$(plutil -extract LSMinimumSystemVersion raw Scripts/Info.plist)"
-    for arch in arm64 x86_64; do
-        mkdir -p "$staging/$arch"
-        if [[ "$arch" == "$native_arch" ]]; then
-            build_executables "$staging/$arch"
-        else
-            build_executables "$staging/$arch" --scratch-path ".build/distribution-$arch" \
-                --triple "$arch-apple-macosx$minimum_os"
-        fi
-    done
-    for executable in Cleanup CleanupRunner; do
-        xcrun lipo -create "$staging/arm64/$executable" "$staging/x86_64/$executable" \
-            -output "$contents/MacOS/$executable"
-        xcrun lipo "$contents/MacOS/$executable" -verify_arch arm64
-        xcrun lipo "$contents/MacOS/$executable" -verify_arch x86_64
-    done
-else
-    build_executables "$contents/MacOS"
-fi
+swift build -c "$configuration"
+bin_path="$(swift build -c "$configuration" --show-bin-path)"
+for executable in Cleanup CleanupRunner; do
+    if [[ "$(xcrun lipo -archs "$bin_path/$executable")" != arm64 ]]; then
+        printf 'Expected an arm64-only executable at %s.\n' "$bin_path/$executable" >&2
+        exit 1
+    fi
+    install -m 755 "$bin_path/$executable" "$contents/MacOS/$executable"
+done
 
 swift Scripts/AppIcon.swift "$staging/Cleanup.iconset"
 iconutil --convert icns "$staging/Cleanup.iconset" --output "$contents/Resources/Cleanup.icns"

@@ -13,10 +13,10 @@ struct CleanupApp: App {
     var body: some Scene {
         Window("Cleanup", id: "main") {
             WorkspaceView(appDelegate: appDelegate)
-                .frame(minWidth: 820, minHeight: 600)
+                .frame(minWidth: 840, minHeight: 580)
                 .tint(Palette.accent)
         }
-        .defaultSize(width: 1030, height: 740)
+        .defaultSize(width: 1050, height: 740)
         .commands {
             CommandGroup(replacing: .newItem) {}
         }
@@ -57,6 +57,8 @@ enum Palette {
     })
     static let backdrop = Color(nsColor: .windowBackgroundColor)
     static let surface = Color(nsColor: .controlBackgroundColor)
+    static let inset = Color(nsColor: .textBackgroundColor)
+    static let border = Color(nsColor: .separatorColor)
 }
 
 struct JobIcon: View {
@@ -64,7 +66,7 @@ struct JobIcon: View {
     var size: CGFloat = 36
 
     var body: some View {
-        let color = kind == .cleanup ? Palette.accent : Color.indigo
+        let color = kind == .cleanup ? Palette.accent : Color.blue
         Image(systemName: kind.icon)
             .font(.system(size: size * 0.45, weight: .medium))
             .foregroundStyle(color)
@@ -81,16 +83,76 @@ struct Card<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
-            Label(title, systemImage: icon)
-                .font(.headline)
-                .labelStyle(.titleAndIcon)
+            Label {
+                Text(title).font(.headline)
+            } icon: {
+                Image(systemName: icon).foregroundStyle(Palette.accent)
+            }
+            .accessibilityAddTraits(.isHeader)
             content
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Palette.surface, in: RoundedRectangle(cornerRadius: 14))
         .overlay {
-            RoundedRectangle(cornerRadius: 14).strokeBorder(.primary.opacity(0.08))
+            RoundedRectangle(cornerRadius: 14).strokeBorder(Palette.border.opacity(0.45))
+                .allowsHitTesting(false)
         }
+    }
+}
+
+struct WorkspaceSearchField: View {
+    let prompt: String
+    @Binding var text: String
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            TextField(prompt, text: $text)
+                .textFieldStyle(.plain)
+                .accessibilityLabel(prompt)
+                .focused($focused)
+            if !text.isEmpty {
+                Button { text = "" } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear search")
+            }
+        }
+        .font(.callout)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
+        .background(Palette.inset, in: RoundedRectangle(cornerRadius: 7))
+        .overlay {
+            RoundedRectangle(cornerRadius: 7)
+                .strokeBorder(focused ? Palette.accent : Palette.border.opacity(0.55))
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+struct FolderPathLabel: View {
+    let path: String
+    var displayName: String?
+
+    var body: some View {
+        let url = URL(fileURLWithPath: path)
+        VStack(alignment: .leading, spacing: 3) {
+            Text(displayName ?? (url.lastPathComponent.isEmpty ? path : url.lastPathComponent))
+                .font(.callout.weight(.medium))
+                .lineLimit(1)
+            Text(displayName == nil ? url.deletingLastPathComponent().path : path)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .help(path)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(path)
     }
 }

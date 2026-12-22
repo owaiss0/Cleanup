@@ -519,3 +519,140 @@ private extension Fixtures {
     #expect(result.disposition == .cancelled)
     #expect(result.output == "started")
 }
+
+@Test func quickScanMatchesChosenRootsAndRequiresApprovedPaths() throws {
+    let fixtures = try Fixtures()
+    defer { fixtures.remove() }
+
+    let project = try fixtures.makeFolder("chosen/swift-project")
+    try Data().write(to: project.appending(path: "Package.swift"))
+    let swiftBuild = try fixtures.makeFolder("chosen/swift-project/.build")
+    let custom = try fixtures.makeFolder("chosen/generated-artifacts")
+    _ = try fixtures.makeFolder("chosen/unrelated/.build")
+    let outside = try fixtures.makeFolder("outside/generated-artifacts")
+    var request = QuickScanRequest()
+    request.folders = [fixtures.folder.appending(path: "chosen").path]
+    request.includeNodeModules = false
+    request.presets = [.swiftPM]
+    request.customFolderNames = ["generated-artifacts"]
+    request.minimumAgeDays = 0
+
+    let preview = try request.scan()
+    #expect(Set(preview.result.candidates.map(\.path)) == [swiftBuild.path, custom.path])
+    let runner = JobRunner(store: fixtures.store)
+    #expect(throws: CleanupError.self) {
+        try runner.runQuickCleanup(preview, selectedPaths: [outside.path])
+    }
+    #expect(try fixtures.store.jobs().isEmpty)
+    #expect(try fixtures.store.history(JobStore.quickScanHistoryID).isEmpty)
+    #expect(FileManager.default.fileExists(atPath: outside.path))
+}
+
+@Test func quickScanRequiresTheExplicitThisMacScopeForWholeDiskSearches() {
+    var request = QuickScanRequest()
+    request.folders = ["/"]
+    #expect(throws: CleanupError.self) { try request.scan() }
+    #expect(!QuickScanRequest.isValidFolderName(".git"))
+    #expect(!QuickScanRequest.isValidFolderName(".Trash"))
+    #expect(!QuickScanRequest.isValidFolderName("project/out"))
+    #expect(QuickScanRequest.isValidFolderName("generated-artifacts"))
+}
+
+@Test func toolCachePreviewKeepsStoresAndUnselectedToolsOutOfTheResults() throws {
+    let fixtures = try Fixtures()
+    defer { fixtures.remove() }
+
+    let npm = try fixtures.makeFolder(".npm/_cacache")
+    _ = try fixtures.makeFolder(".npm/_npx")
+    let pnpm = try fixtures.makeFolder("Library/Caches/pnpm/v12/metadata")
+    _ = try fixtures.makeFolder("Library/pnpm/store")
+    _ = try fixtures.makeFolder("Library/Caches/Homebrew/downloads")
+    let bunStore = try fixtures.makeFolder(".bun/install/cache/links")
+
+    var options = CleanupOptions()
+    options.includeNodeModules = false
+    options.minimumAgeDays = 0
+    options.toolCacheScan = ToolCacheScan(caches: [.npm, .pnpm, .bun], home: fixtures.folder.path)
+    let result = try Scanner().scan(options)
+
+    #expect(Set(result.candidates.map(\.path)) == [npm.path, pnpm.path])
+    #expect(Set(result.candidates.compactMap(\.toolCache)) == [.npm, .pnpm])
+    #expect(result.notes.contains { $0.contains("Bun’s shared package store") })
+    #expect(FileManager.default.fileExists(atPath: bunStore.path))
+}
+
+@Test func toolCacheAgeRejectsRecentContentsInAnOldFolder() throws {
+    let fixtures = try Fixtures()
+    defer { fixtures.remove() }
+
+    let npm = try fixtures.makeFolder(".npm/_cacache")
+    let file = npm.appending(path: "recent-package")
+    try Data([1]).write(to: file)
+    try FileManager.default.setAttributes(
+        [.modificationDate: Date.now.addingTimeInterval(-14 * 86_400)], ofItemAtPath: npm.path
+    )
+
+    var options = CleanupOptions()
+    options.includeNodeModules = false
+    options.toolCacheScan = ToolCacheScan(caches: [.npm], home: fixtures.folder.path)
+    options.minimumAgeDays = 7
+    #expect(try Scanner().scan(options).candidates.isEmpty)
+    options.minimumAgeDays = 0
+    #expect(try Scanner().scan(options).candidates.map(\.path) == [npm.path])
+}
+
+@Test func toolCachesRejectSymlinkedLocations() throws {
+    let fixtures = try Fixtures()
+    defer { fixtures.remove() }
+
+    let outside = try fixtures.makeFolder("unrelated")
+    let npm = try fixtures.makeFolder(".npm").appending(path: "_cacache")
+    try FileManager.default.createSymbolicLink(at: npm, withDestinationURL: outside)
+    var options = CleanupOptions()
+    options.includeNodeModules = false
+    options.minimumAgeDays = 0
+    options.toolCacheScan = ToolCacheScan(caches: [.npm], home: fixtures.folder.path)
+
+    let result = try Scanner().scan(options)
+    #expect(result.candidates.isEmpty)
+    #expect(result.notes.contains { $0.contains("symbolic link") })
+    #expect(FileManager.default.fileExists(atPath: outside.path))
+}
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["CLEANUP_TEST_RUNNER"] != nil))
+func quickScanMovesOnlyApprovedFoldersAndRestoresWithoutCreatingAJob() throws {
+    let fixtures = try Fixtures()
+    defer { fixtures.remove() }
+
+    let approved = try fixtures.makeFolder("projects/approved/generated")
+    let unchecked = try fixtures.makeFolder("projects/unchecked/generated")
+    let marker = UUID().uuidString
+    try Data(marker.utf8).write(to: approved.appending(path: marker))
+    var request = QuickScanRequest()
+    request.folders = [fixtures.folder.appending(path: "projects").path]
+    request.includeNodeModules = false
+    request.presets = []
+    request.customFolderNames = ["generated"]
+    request.minimumAgeDays = 0
+    let preview = try request.scan()
+    #expect(Set(preview.result.candidates.map(\.path)) == [approved.path, unchecked.path])
+
+    let runner = JobRunner(store: fixtures.store)
+    let run = try runner.runQuickCleanup(preview, selectedPaths: [approved.path])
+    let folder = try #require(run.trashedFolders?.first, Comment(rawValue: run.output))
+    defer {
+        let remaining = URL(fileURLWithPath: folder.trashPath)
+        if FileManager.default.fileExists(atPath: remaining.appending(path: marker).path) {
+            try? FileManager.default.removeItem(at: remaining)
+        }
+    }
+    #expect(run.exitCode == 0)
+    #expect(!FileManager.default.fileExists(atPath: approved.path))
+    #expect(FileManager.default.fileExists(atPath: unchecked.path))
+    #expect(try fixtures.store.jobs().isEmpty)
+    #expect(try fixtures.store.history(JobStore.quickScanHistoryID).first?.id == run.id)
+
+    let restored = try runner.restore(jobID: JobStore.quickScanHistoryID, runID: run.id, folderID: folder.id)
+    #expect(restored.trashedFolders?.first?.restoredAt != nil)
+    #expect(FileManager.default.fileExists(atPath: approved.appending(path: marker).path))
+}

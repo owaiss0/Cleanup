@@ -13,6 +13,7 @@ public struct JobHistory: Sendable {
 }
 
 public struct JobStore: Sendable {
+    public static let quickScanHistoryID = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1))
     public let directory: URL
     let agentsDirectory: URL
     let labelPrefix: String
@@ -28,7 +29,9 @@ public struct JobStore: Sendable {
     }
 
     private var jobsDirectory: URL { directory.appending(path: "Jobs") }
-    func jobDirectory(_ id: UUID) -> URL { jobsDirectory.appending(path: id.uuidString) }
+    func jobDirectory(_ id: UUID) -> URL {
+        id == Self.quickScanHistoryID ? directory.appending(path: "Quick Scan") : jobsDirectory.appending(path: id.uuidString)
+    }
     private func configurationURL(_ id: UUID) -> URL { jobDirectory(id).appending(path: "job.json") }
     private func historyDirectory(_ id: UUID) -> URL { jobDirectory(id).appending(path: "Runs") }
     private func archiveMarker(_ id: UUID) -> URL { jobDirectory(id).appending(path: "Archived") }
@@ -142,6 +145,7 @@ public struct JobStore: Sendable {
     }
 
     public func save(_ job: Job, runner: URL, forceRegistration: Bool = false) throws {
+        guard job.id != Self.quickScanHistoryID else { throw CleanupError.message("Choose a unique job identifier.") }
         try job.validate()
         try withJobLock(job.id) {
             guard !isArchived(job.id) else { throw CleanupError.message("Duplicate the archived job to run it again.") }

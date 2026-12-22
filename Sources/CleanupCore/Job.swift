@@ -1,5 +1,9 @@
 import Foundation
 
+#if !arch(arm64)
+#error("Cleanup requires an Apple silicon Mac with an M1 or newer chip.")
+#endif
+
 public enum JobKind: String, Codable, CaseIterable, Identifiable, Sendable {
     case cleanup, script
 
@@ -97,6 +101,8 @@ public struct CleanupOptions: Codable, Equatable, Sendable {
     public var includeNodeModules = true
     public var minimumAgeDays = 7
     public var presets: Set<CleanupPreset>?
+    var customFolderNames: Set<String>?
+    var toolCacheScan: ToolCacheScan?
 }
 
 public enum CleanupPreset: String, Codable, CaseIterable, Identifiable, Sendable {
@@ -104,6 +110,15 @@ public enum CleanupPreset: String, Codable, CaseIterable, Identifiable, Sendable
     case dist
     case python = "__pycache__"
     case rust = "target"
+    case swiftPM = ".build"
+    case svelteKit = ".svelte-kit"
+    case nuxt = ".nuxt"
+    case nuxtOutput = ".output"
+    case pytest = ".pytest_cache"
+    case ruff = ".ruff_cache"
+    case mypy = ".mypy_cache"
+    case gradleCache = ".gradle"
+    case gradleBuild = "build"
 
     public var id: String { rawValue }
     public var title: String {
@@ -112,6 +127,15 @@ public enum CleanupPreset: String, Codable, CaseIterable, Identifiable, Sendable
         case .dist: "JavaScript build output (dist)"
         case .python: "Python bytecode (__pycache__)"
         case .rust: "Cargo builds (target)"
+        case .swiftPM: "SwiftPM builds (.build)"
+        case .svelteKit: "SvelteKit builds (.svelte-kit)"
+        case .nuxt: "Nuxt generated files (.nuxt)"
+        case .nuxtOutput: "Nuxt production output (.output)"
+        case .pytest: "pytest cache (.pytest_cache)"
+        case .ruff: "Ruff cache (.ruff_cache)"
+        case .mypy: "mypy cache (.mypy_cache)"
+        case .gradleCache: "Gradle project cache (.gradle)"
+        case .gradleBuild: "Gradle build output (build)"
         }
     }
 }
@@ -225,6 +249,9 @@ public struct Job: Identifiable, Codable, Equatable, Sendable {
         }
         switch kind {
         case .cleanup:
+            guard cleanup.customFolderNames?.isEmpty != false, cleanup.toolCacheScan == nil else {
+                throw CleanupError.message("Custom folder names and tool caches are available in Quick Scan.")
+            }
             try cleanup.validate()
         case .script:
             guard !script.source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {

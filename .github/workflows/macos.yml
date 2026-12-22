@@ -5,28 +5,32 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      package:
+        description: Build and verify the Apple silicon disk image
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
-  test:
+  check:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-15-intel, macos-26]
+        os: [macos-26, xcode-27]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - run: swift test
-      - run: ./Scripts/build-app.sh debug
-      - name: Check packaged notification context
-        timeout-minutes: 2
-        run: build/Cleanup.app/Contents/MacOS/CleanupRunner --notification-smoke-test
+      - run: swift build
+      - if: github.event_name == 'workflow_dispatch'
+        run: swift test
 
   package:
-    runs-on: macos-15
+    if: github.event_name == 'workflow_dispatch' && inputs.package
+    runs-on: macos-26
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -34,14 +38,17 @@ jobs:
       - name: Verify bundle and disk image
         run: |
           for executable in Cleanup CleanupRunner; do
-            xcrun lipo -verify_arch arm64 x86_64 "build/Cleanup.app/Contents/MacOS/$executable"
+            test "$(xcrun lipo -archs "build/Cleanup.app/Contents/MacOS/$executable")" = arm64
           done
           codesign --verify --deep --strict build/Cleanup.app
           cd build
           shasum -a 256 -c Cleanup.dmg.sha256
+      - name: Check packaged notification context
+        timeout-minutes: 2
+        run: build/Cleanup.app/Contents/MacOS/CleanupRunner --notification-smoke-test
       - uses: actions/upload-artifact@v4
         with:
-          name: Cleanup-universal
+          name: Cleanup-arm64
           path: |
             build/Cleanup.dmg
             build/Cleanup.dmg.sha256

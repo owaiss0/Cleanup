@@ -8,7 +8,7 @@ if [[ -n "$notary_profile" && "$signing_identity" == "-" ]]; then
     printf 'Set CLEANUP_CODESIGN_IDENTITY to a Developer ID Application identity for notarization.\n' >&2
     exit 64
 fi
-./Scripts/build-app.sh release universal
+./Scripts/build-app.sh release
 
 staging="$(mktemp -d "$PWD/build/.dmg.XXXXXX")"
 trap 'rm -rf "$staging"' EXIT
