@@ -135,6 +135,12 @@
           <div class="install-note">
             <h3>If macOS can’t verify Cleanup</h3>
             <p>If macOS shows <strong>“Cleanup.app” Not Opened</strong> for a release you trust, click <strong>Done</strong> and make sure you’re opening the copy in <strong>Applications</strong>. After attempting to open it, go to <strong>System Settings → Privacy &amp; Security</strong>, choose <strong>Open Anyway</strong> for Cleanup, and confirm.</p>
+            <p>Or, after moving a release you trust into <strong>Applications</strong>, remove the quarantine attribute in Terminal:</p>
+            <div class="terminal" data-copy-block role="group" aria-label="Quarantine removal command">
+              <div class="terminal__bar"><span>Terminal</span><button class="copy-button" type="button" hidden>Copy command</button></div>
+              <pre><code>xattr -dr com.apple.quarantine /Applications/Cleanup.app</code></pre>
+              <span class="visually-hidden" role="status"></span>
+            </div>
             <p><a href="https://support.apple.com/en-us/102445">Apple’s guide to opening an app you trust</a></p>
           </div>
           <a class="text-link" href="https://github.com/owaiss0/Cleanup/releases/latest">View release notes <span aria-hidden="true">↗</span></a>

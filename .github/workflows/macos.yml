@@ -14,6 +14,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
 jobs:
   check:
     strategy:
@@ -23,7 +27,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: swift build
       - if: github.event_name == 'workflow_dispatch'
         run: swift test
@@ -33,7 +37,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install packaging tools
         run: command -v uv >/dev/null 2>&1 || brew install uv
       - run: ./Scripts/build-dmg.sh
@@ -48,7 +52,7 @@ jobs:
       - name: Check packaged notification context
         timeout-minutes: 2
         run: build/Cleanup.app/Contents/MacOS/CleanupRunner --notification-smoke-test
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Cleanup-arm64
           path: |
